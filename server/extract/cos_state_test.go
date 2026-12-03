@@ -793,3 +793,48 @@ func TestParseCOSCELErrors(t *testing.T) {
 		})
 	}
 }
+
+type mismatchedContent struct {
+	logged   coscel.COSTLV
+	measured coscel.COSTLV
+}
+
+func (m mismatchedContent) TLV() (cel.TLV, error) {
+	return m.logged.TLV()
+}
+
+func (m mismatchedContent) GenerateDigest(h crypto.Hash) ([]byte, error) {
+	return m.measured.GenerateDigest(h)
+}
+
+func TestParseCOSCELRejectsContentDigestMismatch(t *testing.T) {
+	log := cel.NewConfComputeMR()
+	var rtmrDigest []byte
+	ev := mismatchedContent{
+		logged:   coscel.COSTLV{EventType: coscel.ImageRefType, EventContent: []byte("gcr.io/test/tampered")},
+		measured: coscel.COSTLV{EventType: coscel.ImageRefType, EventContent: []byte("gcr.io/test/measured")},
+	}
+	err := log.AppendEvent(ev, []crypto.Hash{crypto.SHA384}, coscel.COSCCELMRIndex, func(_ crypto.Hash, _ int, digest []byte) error {
+		rtmrDigest = extendSHA384(rtmrDigest, digest)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("log.AppendEvent(ev, {SHA384}, %d, extend) = %v, want <nil>", coscel.COSCCELMRIndex, err)
+	}
+	var buf bytes.Buffer
+	if err := log.EncodeCEL(&buf); err != nil {
+		t.Fatalf("log.EncodeCEL(&buf) = %v, want <nil>", err)
+	}
+
+	bank := register.RTMRBank{
+		RTMRs: []register.RTMR{
+			{Index: coscel.EventRTMRIndex, Digest: rtmrDigest},
+		},
+	}
+	if err := log.Replay(bank); err != nil {
+		t.Fatalf("log.Replay(bank) = %v, want <nil>", err)
+	}
+	if _, err := ParseCOSCEL(buf.Bytes(), bank, Options{}); err == nil {
+		t.Errorf("ParseCOSCEL(buf.Bytes(), bank, Options{}) = nil, want error")
+	}
+}
