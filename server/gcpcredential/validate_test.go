@@ -12,6 +12,7 @@ import (
 	"io/ioutil"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,33 +103,36 @@ func TestValidateWithMultipleSigners(t *testing.T) {
 	signerB, jwkB := testRSASigner(t, testKeyID+"B")
 	jwks := &JWKS{[]JWK{jwkA, jwkB}}
 
-	expectedEmails := []string{"tokenA@test.com", "tokenB@test.com"}
+	want := []Credential{
+		{Email: "tokenA@test.com"},
+		{Email: "tokenB@test.com"},
+	}
 	testTokens := []string{
-		testGCPCredential(t, &emailClaims{expectedEmails[0], true}, testAudience, testKeyID+"A", signerA),
-		testGCPCredential(t, &emailClaims{expectedEmails[1], true}, testAudience, testKeyID+"B", signerB),
+		testGCPCredential(t, &emailClaims{Email: want[0].Email, EmailVerified: true}, testAudience, testKeyID+"A", signerA),
+		testGCPCredential(t, &emailClaims{Email: want[1].Email, EmailVerified: true}, testAudience, testKeyID+"B", signerB),
 	}
 
 	// Returns a hardcoded JWK for token validation.
 	validatorClient := &http.Client{Transport: &jwkFetcher{jwkFetchFunc(t, jwks)}}
 
 	// Validate.
-	emails, err := Validate(t.Context(), validatorClient, testTokens, testAudience)
+	got, err := Validate(t.Context(), validatorClient, testTokens, testAudience)
 	if err != nil {
 		t.Fatalf("Validate error %v", err)
 	}
 
-	if !cmp.Equal(emails, expectedEmails) {
-		t.Errorf("Validate did not return expected emails: got %v, want %v", emails, expectedEmails)
+	if !slices.Equal(got, want) {
+		t.Errorf("Validate() = %v, want %v", got, want)
 	}
 
 	// ValidateWithJWKS.
-	emails, err = ValidateWithJWKS(jwks, testTokens, testAudience)
+	got, err = ValidateWithJWKS(jwks, testTokens, testAudience)
 	if err != nil {
 		t.Fatalf("ValidateWithJWKS error %v", err)
 	}
 
-	if !cmp.Equal(emails, expectedEmails) {
-		t.Errorf("ValidateWithJWKS did not return expected emails: got %v, want %v", emails, expectedEmails)
+	if !slices.Equal(got, want) {
+		t.Errorf("ValidateWithJWKS() = %v, want %v", got, want)
 	}
 }
 
@@ -165,16 +169,16 @@ func TestValidateFailsWithOversizedToken(t *testing.T) {
 		option.WithHTTPClient(validatorClient),
 	}
 
-	if emails, err := Validate(t.Context(), validatorClient, tokens, testAudience); err == nil {
-		t.Errorf("Validate with a %d byte token returned %d emails and no error, want error", len(tokens[0]), len(emails))
+	if creds, err := Validate(t.Context(), validatorClient, tokens, testAudience); err == nil {
+		t.Errorf("Validate with a %d byte token returned %d credentials and no error, want error", len(tokens[0]), len(creds))
 	}
 
-	if emails, err := ValidateWithOptions(t.Context(), tokens, testAudience, validatorOpts); err == nil {
-		t.Errorf("ValidateWithOptions with a %d byte token returned %d emails and no error, want error", len(tokens[0]), len(emails))
+	if creds, err := ValidateWithOptions(t.Context(), tokens, testAudience, validatorOpts); err == nil {
+		t.Errorf("ValidateWithOptions with a %d byte token returned %d credentials and no error, want error", len(tokens[0]), len(creds))
 	}
 
-	if emails, err := ValidateWithJWKS(jwks, tokens, testAudience); err == nil {
-		t.Errorf("ValidateWithJWKS with a %d byte token returned %d emails and no error, want error", len(tokens[0]), len(emails))
+	if creds, err := ValidateWithJWKS(jwks, tokens, testAudience); err == nil {
+		t.Errorf("ValidateWithJWKS with a %d byte token returned %d credentials and no error, want error", len(tokens[0]), len(creds))
 	}
 }
 
@@ -186,9 +190,9 @@ func TestValidation(t *testing.T) {
 	validatorClient := &http.Client{Transport: &jwkFetcher{jwkFetchFunc(t, jwks)}}
 
 	testcases := []struct {
-		name           string
-		tokenClaims    []*emailClaims
-		expectedEmails []string
+		name        string
+		tokenClaims []*emailClaims
+		want        []Credential
 	}{
 		{
 			name: "Valid tokens",
@@ -196,7 +200,10 @@ func TestValidation(t *testing.T) {
 				&emailClaims{Email: "goodtoken@test.com", EmailVerified: true},
 				&emailClaims{Email: "alsoagoodtoken@test.com", EmailVerified: true},
 			},
-			expectedEmails: []string{"goodtoken@test.com", "alsoagoodtoken@test.com"},
+			want: []Credential{
+				{Email: "goodtoken@test.com"},
+				{Email: "alsoagoodtoken@test.com"},
+			},
 		},
 		{
 			name: "No email claim",
@@ -204,7 +211,9 @@ func TestValidation(t *testing.T) {
 				&emailClaims{Email: "goodtoken@test.com", EmailVerified: true},
 				&emailClaims{Email: "", EmailVerified: true},
 			},
-			expectedEmails: []string{"goodtoken@test.com"},
+			want: []Credential{
+				{Email: "goodtoken@test.com"},
+			},
 		},
 		{
 			name: "Email unverified",
@@ -212,7 +221,9 @@ func TestValidation(t *testing.T) {
 				&emailClaims{Email: "goodtoken@test.com", EmailVerified: true},
 				&emailClaims{Email: "badtoken@test.com", EmailVerified: false},
 			},
-			expectedEmails: []string{"goodtoken@test.com"},
+			want: []Credential{
+				{Email: "goodtoken@test.com"},
+			},
 		},
 	}
 
@@ -224,23 +235,23 @@ func TestValidation(t *testing.T) {
 			}
 
 			// Validate.
-			emails, err := Validate(t.Context(), validatorClient, tokens, testAudience)
+			got, err := Validate(t.Context(), validatorClient, tokens, testAudience)
 			if err != nil {
 				t.Fatalf("Validate error %v", err)
 			}
 
-			if !cmp.Equal(emails, tc.expectedEmails) {
-				t.Errorf("Validate did not return expected emails: got %v, want %v", emails, tc.expectedEmails)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Validate() = %v, want %v", got, tc.want)
 			}
 
 			// ValidateWithJWKS.
-			emails, err = ValidateWithJWKS(jwks, tokens, testAudience)
+			got, err = ValidateWithJWKS(jwks, tokens, testAudience)
 			if err != nil {
 				t.Fatalf("ValidateWithJWKS error %v", err)
 			}
 
-			if !cmp.Equal(emails, tc.expectedEmails) {
-				t.Errorf("ValidateWithJWKS did not return expected emails: got %v, want %v", emails, tc.expectedEmails)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("ValidateWithJWKS() = %v, want %v", got, tc.want)
 			}
 
 		})
@@ -264,13 +275,13 @@ func TestValidateWithECDSASigner(t *testing.T) {
 	}}
 
 	// Create ECDSA-signed token.
-	expectedEmails := []string{"tokenA@test.com"}
+	want := []Credential{{Email: "tokenA@test.com"}}
 
 	jwtClaims := jwt.MapClaims{
 		"aud":            testAudience,
 		"iss":            "accounts.google.com",
 		"exp":            time.Now().Unix() + 60,
-		"email":          expectedEmails[0],
+		"email":          want[0].Email,
 		"email_verified": true,
 	}
 
@@ -291,23 +302,23 @@ func TestValidateWithECDSASigner(t *testing.T) {
 	validatorClient := &http.Client{Transport: &jwkFetcher{jwkFetchFunc(t, jwks)}}
 
 	// Validate.
-	emails, err := Validate(context.Background(), validatorClient, testTokens, testAudience)
+	got, err := Validate(context.Background(), validatorClient, testTokens, testAudience)
 	if err != nil {
 		t.Fatalf("Validate error %v", err)
 	}
 
-	if !cmp.Equal(emails, expectedEmails) {
-		t.Errorf("Validate did not return expected emails: got %v, want %v", emails, expectedEmails)
+	if !slices.Equal(got, want) {
+		t.Errorf("Validate() = %v, want %v", got, want)
 	}
 
 	// ValidateWithJWKS.
-	emails, err = ValidateWithJWKS(jwks, testTokens, testAudience)
+	got, err = ValidateWithJWKS(jwks, testTokens, testAudience)
 	if err != nil {
 		t.Fatalf("ValidateWithJWKS error %v", err)
 	}
 
-	if !cmp.Equal(emails, expectedEmails) {
-		t.Errorf("ValidateWithJWKS did not return expected emails: got %v, want %v", emails, expectedEmails)
+	if !slices.Equal(got, want) {
+		t.Errorf("ValidateWithJWKS() = %v, want %v", got, want)
 	}
 }
 
@@ -316,10 +327,13 @@ func TestValidateWithOptions(t *testing.T) {
 	signerB, jwkB := testRSASigner(t, testKeyID+"B")
 	jwks := &JWKS{[]JWK{jwkA, jwkB}}
 
-	expectedEmails := []string{"tokenA@test.com", "tokenB@test.com"}
+	want := []Credential{
+		{Email: "tokenA@test.com"},
+		{Email: "tokenB@test.com"},
+	}
 	testTokens := []string{
-		testGCPCredential(t, &emailClaims{expectedEmails[0], true}, testAudience, testKeyID+"A", signerA),
-		testGCPCredential(t, &emailClaims{expectedEmails[1], true}, testAudience, testKeyID+"B", signerB),
+		testGCPCredential(t, &emailClaims{Email: want[0].Email, EmailVerified: true}, testAudience, testKeyID+"A", signerA),
+		testGCPCredential(t, &emailClaims{Email: want[1].Email, EmailVerified: true}, testAudience, testKeyID+"B", signerB),
 	}
 
 	// Returns a hardcoded JWK for token validation.
@@ -331,11 +345,11 @@ func TestValidateWithOptions(t *testing.T) {
 
 	got, err := ValidateWithOptions(t.Context(), testTokens, testAudience, validatorOpts)
 	if err != nil {
-		t.Errorf("ValidateWithOptions(%v, %q, %v) returned an unexpected error: %v", testTokens, testAudience, validatorOpts, err)
+		t.Fatalf("ValidateWithOptions(%v, %q, %v) returned an unexpected error: %v", testTokens, testAudience, validatorOpts, err)
 	}
 
-	if diff := cmp.Diff(expectedEmails, got); diff != "" {
-		t.Errorf("ValidateWithOptions(%v, %q, %v) returned an unexpected diff (-want +got): %v", testTokens, testAudience, validatorOpts, diff)
+	if !slices.Equal(got, want) {
+		t.Errorf("ValidateWithOptions() = %v, want %v", got, want)
 	}
 }
 
