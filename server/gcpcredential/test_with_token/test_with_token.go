@@ -44,7 +44,7 @@ func getGoogleJWKs() (*gcpcredential.JWKS, error) {
 	return jwks, nil
 }
 
-// A simple program that runs gcpcredentials.Validate on a provided token.
+// A simple program that runs gcpcredential.Validate on a provided token.
 func main() {
 	args := os.Args[1:]
 	if len(args) != 1 {
