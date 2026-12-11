@@ -5,18 +5,18 @@ to use when validating Confidential Space attestations.
 ## `gcpcredential`
 Validates Google-issued service account ID tokens, which is necessary to populate the `emails` claims in resulting tokens.
 
-There are two methods for validation, described below. Both accept a list of tokens and output a list of the associated emails from each token.
+There are two methods for validation, described below. Both accept a list of tokens and return a list of `Credential` values containing the verified email from each token.
 
 ### Validation with Google idtoken library
 ```golang
-func Validate(ctx context.Context, client *http.Client, credentials []string, expectedAudience string) ([]string, error)
+func Validate(ctx context.Context, client *http.Client, tokens []string, expectedAudience string) ([]Credential, error)
 ```
 
 Simplest to call, this method uses the [`idtoken`](google.golang.org/api/idtoken) library to verify tokens.
 
 #### Usage
 ```golang
-emails, err := gcpcredential.Validate(context.Background(), nil, args, audience)
+creds, err := gcpcredential.Validate(context.Background(), nil, args, audience)
 if err != nil {
 	fmt.Printf("gcpcredential.Validate() failed: %v\n", err)
 }
@@ -26,7 +26,7 @@ A custom HTTP client can be provided, which will be used to initialize the idtok
 ```golang
 customClient := &http.Client{...}
 
-emails, err := gcpcredential.Validate(context.Background(), customClient, tokens, audience)
+creds, err := gcpcredential.Validate(context.Background(), customClient, tokens, audience)
 if err != nil {
 	fmt.Printf("gcpcredential.Validate() failed: %v\n", err)
 }
@@ -36,7 +36,7 @@ Note this method can be costly as as each token verification requires at least o
 
 ### Validation with Google Public Keys (Manual)
 ```golang
-func ValidateWithJWKS(jwks *JWKS, credentials []string, expectedAudience string)
+func ValidateWithJWKS(jwks *JWKS, tokens []string, expectedAudience string) ([]Credential, error)
 ```
 This method accepts JWKs as input and uses them to manually verify the tokens. This is suitable for callers who prefer to minimize the number of outgoing network calls made. The validation process itself makes no outgoing calls, but the caller is responsible for retrieving the appropriate JWKs for verification. See [here](https://developers.google.com/identity/sign-in/web/backend-auth#verify-the-integrity-of-the-id-token) for more information.
 
@@ -59,7 +59,7 @@ if err = json.Unmarshal(bodyBytes, jwks); err != nil {
 }
 
 // Validate tokens.
-emails, err = gcpcredential.ValidateWithJWKS(jwks, tokens, audience)
+creds, err = gcpcredential.ValidateWithJWKS(jwks, tokens, audience)
 if err != nil {
 	fmt.Printf("gcpcredential.ValidateWithJWKS() failed: %v\n", err)
 }

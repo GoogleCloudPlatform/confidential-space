@@ -54,9 +54,10 @@ func defaultHTTPClient() (*http.Client, error) {
 	}, nil
 }
 
-// Validate validates each of the provided credentials, then returns the emails of the successfully verified tokens/emails.
-// If an http.Client is provided, it will be used to initialize the idtoken validation client.
-func Validate(ctx context.Context, client *http.Client, credentials []string, expectedAudience string) ([]string, error) {
+// Validate validates each of the provided tokens and returns the credentials
+// that have a verified email, in input order. If an http.Client is provided, it
+// is used to initialize the idtoken validation client.
+func Validate(ctx context.Context, client *http.Client, tokens []string, expectedAudience string) ([]Credential, error) {
 	if client == nil {
 		var err error
 		client, err = defaultHTTPClient()
@@ -70,11 +71,12 @@ func Validate(ctx context.Context, client *http.Client, credentials []string, ex
 		option.WithHTTPClient(client),
 	}
 
-	return ValidateWithOptions(ctx, credentials, expectedAudience, validatorOptions)
+	return ValidateWithOptions(ctx, tokens, expectedAudience, validatorOptions)
 }
 
-// ValidateWithOptions validates each of the provided credentials, then returns the emails of the successfully verified tokens/emails.
-func ValidateWithOptions(ctx context.Context, credentials []string, expectedAudience string, opts []idtoken.ClientOption) ([]string, error) {
+// ValidateWithOptions validates each of the provided tokens using opts and
+// returns the credentials that have a verified email, in input order.
+func ValidateWithOptions(ctx context.Context, tokens []string, expectedAudience string, opts []idtoken.ClientOption) ([]Credential, error) {
 	v, err := idtoken.NewValidator(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("could not create ID token validator: %v", err.Error())
@@ -89,7 +91,7 @@ func ValidateWithOptions(ctx context.Context, credentials []string, expectedAudi
 		return payload.Claims, nil
 	}
 
-	return validateAndParse(credentials, validator)
+	return validateAndParse(tokens, validator)
 }
 
 // JWK is a subset of the JSON Web Key (JWK) format.
@@ -143,9 +145,10 @@ func ecdsaPubKey(key JWK) (*ecdsa.PublicKey, error) {
 	}, nil
 }
 
-// ValidateWithJWKS validates the provided credentials using the provided public keys.
+// ValidateWithJWKS validates the provided tokens using the provided public keys
+// and returns the credentials that have a verified email, in input order.
 // It is the caller's responsibility to retrieve and provide Google's JWKs (https://www.googleapis.com/oauth2/v3/certs).
-func ValidateWithJWKS(jwks *JWKS, credentials []string, expectedAudience string) ([]string, error) {
+func ValidateWithJWKS(jwks *JWKS, tokens []string, expectedAudience string) ([]Credential, error) {
 	// For JWT validation - finds the JWK that corresponds to the tokens Key ID and parses it into its respective key type.
 	keyFunc := func(token *jwt.Token) (any, error) {
 		kid, ok := token.Header["kid"]
@@ -209,7 +212,13 @@ func ValidateWithJWKS(jwks *JWKS, credentials []string, expectedAudience string)
 		return claims, nil
 	}
 
-	return validateAndParse(credentials, validator)
+	return validateAndParse(tokens, validator)
+}
+
+// Credential is the identity that a validated Google ID token asserts.
+type Credential struct {
+	// Email is the verified email of the service account.
+	Email string
 }
 
 type validationFunc func(token string) (map[string]any, error)
@@ -219,9 +228,9 @@ type validationFunc func(token string) (map[string]any, error)
 // 1 KB, so valid tokens stay far below this limit.
 const maxTokenLen = 16 * 1024
 
-func validateAndParse(credentials []string, validator validationFunc) ([]string, error) {
-	var emails []string
-	for i, token := range credentials {
+func validateAndParse(tokens []string, validator validationFunc) ([]Credential, error) {
+	var creds []Credential
+	for i, token := range tokens {
 		// Check the size before parsing: the validators split the whole token.
 		if len(token) > maxTokenLen {
 			return nil, fmt.Errorf("Error validating token in position %v: token is %d bytes, the limit is %d", i, len(token), maxTokenLen)
@@ -248,10 +257,10 @@ func validateAndParse(credentials []string, validator validationFunc) ([]string,
 			continue
 		}
 
-		emails = append(emails, tokenClaims.Email)
+		creds = append(creds, Credential{Email: tokenClaims.Email})
 	}
 
-	return emails, nil
+	return creds, nil
 }
 
 // Takes an idtoken.Payload, which stores claims in a map[string]any. We want to
