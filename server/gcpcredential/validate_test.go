@@ -2,7 +2,6 @@ package gcpcredential
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -291,7 +290,7 @@ func TestValidateWithECDSASigner(t *testing.T) {
 	validatorClient := &http.Client{Transport: &jwkFetcher{jwkFetchFunc(t, jwks)}}
 
 	// Validate.
-	emails, err := Validate(context.Background(), validatorClient, testTokens, testAudience)
+	emails, err := Validate(t.Context(), validatorClient, testTokens, testAudience)
 	if err != nil {
 		t.Fatalf("Validate error %v", err)
 	}

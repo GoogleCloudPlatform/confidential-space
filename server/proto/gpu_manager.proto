@@ -12,6 +12,11 @@ option java_outer_classname = "GpuManager";
 service GpuManagerService {
   // Returns the current health state of the GPU manager.
   rpc GetHealthz(GetHealthzRequest) returns (GetHealthzResponse) {}
+
+  // Streams health state updates from the GPU manager. Sends the current health
+  // state immediately, then sends an update whenever health_state or
+  // error_message changes until the client cancels or the server stops.
+  rpc WatchHealthz(WatchHealthzRequest) returns (stream WatchHealthzResponse) {}
 }
 
 // HealthState is the state of the GPU manager. HEALTH_STATE_READY and
@@ -19,7 +24,8 @@ service GpuManagerService {
 enum HealthState {
   // Default value. Never set by the server.
   HEALTH_STATE_UNSPECIFIED = 0;
-  // GPU setup is still in progress. Callers should keep polling.
+  // GPU setup is still in progress. Callers should wait for a final state by
+  // polling GetHealthz or watching updates from WatchHealthz.
   HEALTH_STATE_PENDING = 1;
   // GPU setup completed and BMSAI is enabled. The workload may be started.
   // error_message may describe non-fatal errors hit during setup.
@@ -31,6 +37,18 @@ enum HealthState {
 message GetHealthzRequest {}
 
 message GetHealthzResponse {
+  // The current health state.
+  HealthState health_state = 1;
+
+  // Human readable error details. Always set when health_state is
+  // HEALTH_STATE_BMSAI_FAILED. May be set when health_state is
+  // HEALTH_STATE_READY to report non-fatal errors.
+  string error_message = 2;
+}
+
+message WatchHealthzRequest {}
+
+message WatchHealthzResponse {
   // The current health state.
   HealthState health_state = 1;
 
