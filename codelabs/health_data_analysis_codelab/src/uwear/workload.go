@@ -13,7 +13,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"time"
@@ -89,9 +88,9 @@ func validatePKIToken(attestationToken string) (jwt.Token, error) {
 		return jwt.Token{}, fmt.Errorf("readFile(%v) - failed to read root certificate: %w", rootCertificateFile, err)
 	}
 
-	storedRootCert, err := decodeAndParsePEMCertificate(string(rawRootCertificate))
+	rootPool, err := parseRootCertPool(rawRootCertificate)
 	if err != nil {
-		return jwt.Token{}, fmt.Errorf("DecodeAndParsePEMCertificate(string) - failed to decode and parse root certificate: %w", err)
+		return jwt.Token{}, fmt.Errorf("parseRootCertPool - failed to decode and parse root certificates: %w", err)
 	}
 
 	jwtHeaders, err := extractJWTHeaders(attestationToken)
@@ -99,39 +98,20 @@ func validatePKIToken(attestationToken string) (jwt.Token, error) {
 		return jwt.Token{}, fmt.Errorf("ExtractJWTHeaders(token) - failed to extract JWT headers: %w", err)
 	}
 
-	if jwtHeaders["alg"] != "RS256" {
-		return jwt.Token{}, fmt.Errorf("ValidatePKIToken(attestationToken, ekm) - got Alg: %v, want: %v", jwtHeaders["alg"], "RS256")
-	}
-
 	// Additional Check: Validate the ALG in the header matches the certificate SPKI.
 	// https://datatracker.ietf.org/doc/html/rfc5280#section-4.1.2.7
 	// This is included in golangs jwt.Parse function
 
-	x5cHeaders := jwtHeaders["x5c"].([]any)
+	x5cHeaders, ok := jwtHeaders["x5c"].([]any)
+	if !ok {
+		return jwt.Token{}, fmt.Errorf("x5c header missing or not an array")
+	}
 	certificates, err := extractCertificatesFromX5CHeader(x5cHeaders)
 	if err != nil {
 		return jwt.Token{}, fmt.Errorf("ExtractCertificatesFromX5CHeader(x5cHeaders) returned error: %w", err)
 	}
 
-	// Verify the leaf certificate signature algorithm is an RSA key
-	if certificates.LeafCert.SignatureAlgorithm != x509.SHA256WithRSA {
-		return jwt.Token{}, fmt.Errorf("leaf certificate signature algorithm is not SHA256WithRSA")
-	}
-
-	// Verify the leaf certificate public key algorithm is RSA
-	if certificates.LeafCert.PublicKeyAlgorithm != x509.RSA {
-		return jwt.Token{}, fmt.Errorf("leaf certificate public key algorithm is not RSA")
-	}
-
-	// Verify the storedRootCertificate is the same as the root certificate returned in the token
-	// storedRootCertificate is downloaded from the confidential computing well known endpoint
-	// https://confidentialcomputing.googleapis.com/.well-known/attestation-pki-root
-	err = compareCertificates(*storedRootCert, *certificates.RootCert)
-	if err != nil {
-		return jwt.Token{}, fmt.Errorf("failed to verify certificate chain: %w", err)
-	}
-
-	err = verifyCertificateChain(certificates)
+	err = verifyCertificateChain(certificates, rootPool)
 	if err != nil {
 		return jwt.Token{}, fmt.Errorf("VerifyCertificateChain(CertificateChain) - error verifying x5c chain: %v", err)
 	}
@@ -141,7 +121,13 @@ func validatePKIToken(attestationToken string) (jwt.Token, error) {
 	}
 
 	verifiedJWT, err := jwt.Parse(attestationToken, keyFunc)
-	return *verifiedJWT, err
+	if err != nil {
+		return jwt.Token{}, err
+	}
+	if verifiedJWT == nil || !verifiedJWT.Valid {
+		return jwt.Token{}, fmt.Errorf("PKI token is not valid")
+	}
+	return *verifiedJWT, nil
 }
 
 // extractJWTHeaders parses the JWT and returns the headers.
@@ -161,53 +147,41 @@ func extractJWTHeaders(token string) (map[string]any, error) {
 
 // CertificateChain contains the certificates extracted from the x5c header.
 type CertificateChain struct {
-	LeafCert         *x509.Certificate
-	IntermediateCert *x509.Certificate
-	RootCert         *x509.Certificate
+	LeafCert      *x509.Certificate
+	Intermediates []*x509.Certificate
 }
 
 // extractCertificatesFromX5CHeader extracts the certificates from the given x5c header.
 func extractCertificatesFromX5CHeader(x5cHeaders []any) (CertificateChain, error) {
-	if x5cHeaders == nil {
+	if len(x5cHeaders) == 0 {
 		return CertificateChain{}, fmt.Errorf("x5c header not set")
 	}
 
-	x5c := []string{}
-	for _, header := range x5cHeaders {
-		x5c = append(x5c, header.(string))
+	certs := make([]*x509.Certificate, 0, len(x5cHeaders))
+	for i, header := range x5cHeaders {
+		encoded, ok := header.(string)
+		if !ok {
+			return CertificateChain{}, fmt.Errorf("x5c header entry %d is not a string", i)
+		}
+		cert, err := decodeAndParseDERCertificate(encoded)
+		if err != nil {
+			return CertificateChain{}, fmt.Errorf("cannot parse x5c certificate %d: %w", i, err)
+		}
+		certs = append(certs, cert)
 	}
 
-	// x5c header should have at least 3 certificates - leaf, intermediate and root
-	if len(x5c) < 3 {
-		return CertificateChain{}, fmt.Errorf("not enough certificates in x5c header, expected 3 certificates, but got %v", len(x5c))
-	}
-
-	leafCert, err := decodeAndParseDERCertificate(x5c[0])
-	if err != nil {
-		return CertificateChain{}, fmt.Errorf("cannot parse leaf certificate: %v", err)
-	}
-
-	intermediateCert, err := decodeAndParseDERCertificate(x5c[1])
-	if err != nil {
-		return CertificateChain{}, fmt.Errorf("cannot parse intermediate certificate: %v", err)
-	}
-
-	rootCert, err := decodeAndParseDERCertificate(x5c[2])
-	if err != nil {
-		return CertificateChain{}, fmt.Errorf("cannot parse root certificate: %v", err)
-	}
-
-	certificates := CertificateChain{
-		LeafCert:         leafCert,
-		IntermediateCert: intermediateCert,
-		RootCert:         rootCert,
-	}
-	return certificates, nil
+	return CertificateChain{
+		LeafCert:      certs[0],
+		Intermediates: certs[1:],
+	}, nil
 }
 
 // decodeAndParseDERCertificate decodes the given DER certificate string and parses it into an x509 certificate.
 func decodeAndParseDERCertificate(certificate string) (*x509.Certificate, error) {
-	bytes, _ := base64.StdEncoding.DecodeString(certificate)
+	bytes, err := base64.StdEncoding.DecodeString(certificate)
+	if err != nil {
+		return nil, fmt.Errorf("cannot decode certificate: %w", err)
+	}
 
 	cert, err := x509.ParseCertificate(bytes)
 	if err != nil {
@@ -217,42 +191,26 @@ func decodeAndParseDERCertificate(certificate string) (*x509.Certificate, error)
 	return cert, nil
 }
 
-// decodeAndParsePEMCertificate decodes the given PEM certificate string and parses it into an x509 certificate.
-func decodeAndParsePEMCertificate(certificate string) (*x509.Certificate, error) {
-	block, _ := pem.Decode([]byte(certificate))
-	if block == nil {
-		return nil, fmt.Errorf("cannot decode certificate")
+// parseRootCertPool parses one or more PEM-encoded root certificates into a CertPool.
+func parseRootCertPool(pemData []byte) (*x509.CertPool, error) {
+	rootPool := x509.NewCertPool()
+	if !rootPool.AppendCertsFromPEM(pemData) {
+		return nil, fmt.Errorf("cannot decode root certificates")
 	}
-
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("cannot parse certificate: %v", err)
-	}
-
-	return cert, nil
+	return rootPool, nil
 }
 
-// verifyCertificateChain verifies the certificate chain from leaf to root.
-// It also checks that all certificate lifetimes are valid.
-func verifyCertificateChain(certificates CertificateChain) error {
-	// Additional check: Verify that all certificates in the cert chain are valid.
-	// Note: The *x509.Certificate Verify method in golang already validates this but for other coding
-	// languages it is important to make sure the certificate lifetimes are checked.
-	if isCertificateLifetimeValid(certificates.LeafCert) {
-		return fmt.Errorf("leaf certificate is not valid")
+// verifyCertificateChain verifies the certificate chain against rootPool.
+// x509.Certificate.Verify also validates certificate lifetimes.
+func verifyCertificateChain(certificates CertificateChain, rootPool *x509.CertPool) error {
+	if rootPool == nil {
+		return fmt.Errorf("root certificate pool is nil")
 	}
 
-	if isCertificateLifetimeValid(certificates.IntermediateCert) {
-		return fmt.Errorf("intermediate certificate is not valid")
-	}
 	interPool := x509.NewCertPool()
-	interPool.AddCert(certificates.IntermediateCert)
-
-	if isCertificateLifetimeValid(certificates.RootCert) {
-		return fmt.Errorf("root certificate is not valid")
+	for _, cert := range certificates.Intermediates {
+		interPool.AddCert(cert)
 	}
-	rootPool := x509.NewCertPool()
-	rootPool.AddCert(certificates.RootCert)
 
 	_, err := certificates.LeafCert.Verify(x509.VerifyOptions{
 		Intermediates: interPool,
@@ -264,31 +222,6 @@ func verifyCertificateChain(certificates CertificateChain) error {
 		return fmt.Errorf("failed to verify certificate chain: %v", err)
 	}
 
-	return nil
-}
-
-func isCertificateLifetimeValid(certificate *x509.Certificate) bool {
-	currentTime := time.Now()
-	// check the current time is after the certificate NotBefore time
-	if !currentTime.After(certificate.NotBefore) {
-		return false
-	}
-
-	// check the current time is before the certificate NotAfter time
-	if currentTime.Before(certificate.NotAfter) {
-		return false
-	}
-
-	return true
-}
-
-// compareCertificates compares two certificate fingerprints.
-func compareCertificates(cert1 x509.Certificate, cert2 x509.Certificate) error {
-	fingerprint1 := sha256.Sum256(cert1.Raw)
-	fingerprint2 := sha256.Sum256(cert2.Raw)
-	if fingerprint1 != fingerprint2 {
-		return fmt.Errorf("certificate fingerprint mismatch")
-	}
 	return nil
 }
 
