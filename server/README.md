@@ -5,7 +5,7 @@ to use when validating Confidential Space attestations.
 ## `gcpcredential`
 Validates Google-issued service account ID tokens, which is necessary to populate the `emails` claims in resulting tokens.
 
-There are two methods for validation, described below. Both accept a list of tokens and return a list of `Credential` values containing the verified email from each token.
+There are two methods for validation, described below. Both accept a list of tokens and return a list of `Credential` values containing the verified email and optional Compute Engine `Instance` identity from each token.
 
 ### Validation with Google idtoken library
 ```golang

@@ -55,8 +55,11 @@ func defaultHTTPClient() (*http.Client, error) {
 }
 
 // Validate validates each of the provided tokens and returns the credentials
-// that have a verified email, in input order. If an http.Client is provided, it
-// is used to initialize the idtoken validation client.
+// that have a verified email, in input order. Tokens whose claims are
+// unreadable or have an incomplete google.compute_engine claim return an error
+// matching ErrInvalidClaims before verified-email filtering; otherwise, tokens
+// without a verified email are omitted. If an http.Client is provided, it is
+// used to initialize the idtoken validation client.
 func Validate(ctx context.Context, client *http.Client, tokens []string, expectedAudience string) ([]Credential, error) {
 	if client == nil {
 		var err error
@@ -75,7 +78,10 @@ func Validate(ctx context.Context, client *http.Client, tokens []string, expecte
 }
 
 // ValidateWithOptions validates each of the provided tokens using opts and
-// returns the credentials that have a verified email, in input order.
+// returns the credentials that have a verified email, in input order. Tokens
+// whose claims are unreadable or have an incomplete google.compute_engine claim
+// return an error matching ErrInvalidClaims before verified-email filtering;
+// otherwise, tokens without a verified email are omitted.
 func ValidateWithOptions(ctx context.Context, tokens []string, expectedAudience string, opts []idtoken.ClientOption) ([]Credential, error) {
 	v, err := idtoken.NewValidator(ctx, opts...)
 	if err != nil {
@@ -147,7 +153,11 @@ func ecdsaPubKey(key JWK) (*ecdsa.PublicKey, error) {
 
 // ValidateWithJWKS validates the provided tokens using the provided public keys
 // and returns the credentials that have a verified email, in input order.
-// It is the caller's responsibility to retrieve and provide Google's JWKs (https://www.googleapis.com/oauth2/v3/certs).
+// Tokens whose claims are unreadable or have an incomplete google.compute_engine
+// claim return an error matching ErrInvalidClaims before verified-email
+// filtering; otherwise, tokens without a verified email are omitted. It is the
+// caller's responsibility to retrieve and provide Google's JWKs
+// (https://www.googleapis.com/oauth2/v3/certs).
 func ValidateWithJWKS(jwks *JWKS, tokens []string, expectedAudience string) ([]Credential, error) {
 	// For JWT validation - finds the JWK that corresponds to the tokens Key ID and parses it into its respective key type.
 	keyFunc := func(token *jwt.Token) (any, error) {
@@ -215,10 +225,48 @@ func ValidateWithJWKS(jwks *JWKS, tokens []string, expectedAudience string) ([]C
 	return validateAndParse(tokens, validator)
 }
 
+// ErrInvalidClaims is returned when an ID token passes signature, audience,
+// issuer, and expiration validation, but its email, email_verified, or
+// google.compute_engine claims are unreadable or incomplete.
+var ErrInvalidClaims = errors.New("invalid ID token claims")
+
 // Credential is the identity that a validated Google ID token asserts.
 type Credential struct {
 	// Email is the verified email of the service account.
 	Email string
+	// Instance is the Compute Engine VM that the token was issued to. It is
+	// the zero Instance if the token has no google.compute_engine claim.
+	Instance Instance
+}
+
+// Instance identifies a Compute Engine VM by its instance ID and project
+// number. It is comparable. The zero Instance identifies no VM.
+type Instance struct {
+	id, projectNumber uint64
+}
+
+// NewInstance returns the Instance with the given instance ID and project
+// number. It returns an error if either is zero.
+func NewInstance(id, projectNumber uint64) (Instance, error) {
+	if id == 0 || projectNumber == 0 {
+		return Instance{}, fmt.Errorf("instance ID %d and project number %d must both be nonzero", id, projectNumber)
+	}
+	return Instance{id: id, projectNumber: projectNumber}, nil
+}
+
+// IsValid reports whether i identifies a VM.
+func (i Instance) IsValid() bool {
+	return i != Instance{}
+}
+
+// ID returns the Compute Engine instance ID, or 0 for the zero Instance.
+func (i Instance) ID() uint64 {
+	return i.id
+}
+
+// ProjectNumber returns the Compute Engine project number, or 0 for the zero Instance.
+func (i Instance) ProjectNumber() uint64 {
+	return i.projectNumber
 }
 
 type validationFunc func(token string) (map[string]any, error)
@@ -241,33 +289,42 @@ func validateAndParse(tokens []string, validator validationFunc) ([]Credential, 
 			return nil, fmt.Errorf("Error validating token in position %v: %v", i, err)
 		}
 
-		tokenClaims, err := parseEmailClaims(claims)
+		cred, ok, err := parseCredential(claims)
 		if err != nil {
-			fmt.Printf("Error with ID token in position %v: %v", i, err)
+			return nil, fmt.Errorf("validating token at position %d: %w", i, err)
+		}
+		if !ok {
+			fmt.Printf("ID token in position %v has no verified email claim\n", i)
 			continue
 		}
 
-		if tokenClaims.Email == "" {
-			fmt.Printf("ID token in position %v has no email claim\n", i)
-			continue
-		}
-
-		if !tokenClaims.EmailVerified {
-			fmt.Printf("email claim for ID token in position %v is not verified\n", i)
-			continue
-		}
-
-		creds = append(creds, Credential{Email: tokenClaims.Email})
+		creds = append(creds, cred)
 	}
 
 	return creds, nil
 }
 
-// Takes an idtoken.Payload, which stores claims in a map[string]any. We want to
-// interpret the claims as a googleClaims struct. Instead of manually inspecting the map we just
-// encode/decode via JSON.
-// This is valid because the original claims were decoded from JSON (as part of the JWT).
-// claims.go
+// parseCredential converts the claims of a verified ID token into a
+// Credential. It reports false if the token asserts no verified email.
+func parseCredential(claims map[string]any) (Credential, bool, error) {
+	c, err := parseEmailClaims(claims)
+	if err != nil {
+		return Credential{}, false, fmt.Errorf("%w: %v", ErrInvalidClaims, err)
+	}
+	var instance Instance
+	if ce := c.Google.ComputeEngine; ce != nil {
+		instance, err = NewInstance(ce.InstanceID, ce.ProjectNumber)
+		if err != nil {
+			return Credential{}, false, fmt.Errorf("%w: google.compute_engine claim: %v", ErrInvalidClaims, err)
+		}
+	}
+	if c.Email == "" || !c.EmailVerified {
+		return Credential{}, false, nil
+	}
+	return Credential{Email: c.Email, Instance: instance}, true, nil
+}
+
+// parseEmailClaims re-encodes the JWT claims map as JSON to decode it into emailClaims.
 func parseEmailClaims(mapClaims map[string]any) (*emailClaims, error) {
 	data, err := json.Marshal(mapClaims)
 	if err != nil {
@@ -288,4 +345,12 @@ func parseEmailClaims(mapClaims map[string]any) (*emailClaims, error) {
 type emailClaims struct {
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
+	Google        struct {
+		ComputeEngine *struct {
+			InstanceID uint64 `json:"instance_id,string"`
+			// project_number passes through float64 in map[string]any, which is
+			// exact for integers up to 2^53 (far above GCP project numbers).
+			ProjectNumber uint64 `json:"project_number"`
+		} `json:"compute_engine"`
+	} `json:"google"`
 }

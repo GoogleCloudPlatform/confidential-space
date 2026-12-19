@@ -44,12 +44,14 @@ func getGoogleJWKs() (*gcpcredential.JWKS, error) {
 	return jwks, nil
 }
 
-func credentialEmails(creds []gcpcredential.Credential) []string {
-	var emails []string
+func printCredentials(creds []gcpcredential.Credential) {
 	for _, c := range creds {
-		emails = append(emails, c.Email)
+		if c.Instance.IsValid() {
+			fmt.Printf("  email=%s instance_id=%d project_number=%d\n", c.Email, c.Instance.ID(), c.Instance.ProjectNumber())
+		} else {
+			fmt.Printf("  email=%s\n", c.Email)
+		}
 	}
-	return emails
 }
 
 // A simple program that runs gcpcredential.Validate on a provided token.
@@ -66,7 +68,8 @@ func main() {
 	if err != nil {
 		fmt.Printf("gcpcredential.Validate() failed: %v\n", err)
 	} else {
-		fmt.Printf("gcpcredential.Validate() succeeded: %v\n", credentialEmails(creds))
+		fmt.Println("gcpcredential.Validate() succeeded:")
+		printCredentials(creds)
 	}
 
 	fmt.Println("[2/2] Testing gcpcredential.ValidateWithJWKs() ...")
@@ -83,6 +86,7 @@ func main() {
 	if err != nil {
 		fmt.Printf("gcpcredential.ValidateWithJWKS() failed: %v\n", err)
 	} else {
-		fmt.Printf("gcpcredential.ValidateWithJWKS() succeeded: %v\n", credentialEmails(creds))
+		fmt.Println("gcpcredential.ValidateWithJWKS() succeeded:")
+		printCredentials(creds)
 	}
 }
