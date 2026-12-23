@@ -98,10 +98,6 @@ func validatePKIToken(attestationToken string) (jwt.Token, error) {
 		return jwt.Token{}, fmt.Errorf("ExtractJWTHeaders(token) - failed to extract JWT headers: %w", err)
 	}
 
-	if jwtHeaders["alg"] != "RS256" {
-		return jwt.Token{}, fmt.Errorf("ValidatePKIToken(attestationToken, ekm) - got Alg: %v, want: %v", jwtHeaders["alg"], "RS256")
-	}
-
 	// Additional Check: Validate the ALG in the header matches the certificate SPKI.
 	// https://datatracker.ietf.org/doc/html/rfc5280#section-4.1.2.7
 	// This is included in golangs jwt.Parse function
@@ -113,16 +109,6 @@ func validatePKIToken(attestationToken string) (jwt.Token, error) {
 	certificates, err := extractCertificatesFromX5CHeader(x5cHeaders)
 	if err != nil {
 		return jwt.Token{}, fmt.Errorf("ExtractCertificatesFromX5CHeader(x5cHeaders) returned error: %w", err)
-	}
-
-	// Verify the leaf certificate signature algorithm is an RSA key
-	if certificates.LeafCert.SignatureAlgorithm != x509.SHA256WithRSA {
-		return jwt.Token{}, fmt.Errorf("leaf certificate signature algorithm is not SHA256WithRSA")
-	}
-
-	// Verify the leaf certificate public key algorithm is RSA
-	if certificates.LeafCert.PublicKeyAlgorithm != x509.RSA {
-		return jwt.Token{}, fmt.Errorf("leaf certificate public key algorithm is not RSA")
 	}
 
 	err = verifyCertificateChain(certificates, rootPool)
