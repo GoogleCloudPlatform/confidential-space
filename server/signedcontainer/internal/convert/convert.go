@@ -39,7 +39,7 @@ func unmarshalPEMToPublicKey(pemBytes []byte) (crypto.PublicKey, error) {
 	case "RSA PUBLIC KEY":
 		return x509.ParsePKCS1PublicKey(block.Bytes)
 	default:
-		return nil, fmt.Errorf("unsupported public key type: %v", block.Type)
+		return nil, errors.New("unsupported PEM block type")
 	}
 }
 
@@ -50,7 +50,7 @@ func unmarshalPEMToPublicKey(pemBytes []byte) (crypto.PublicKey, error) {
 func createECDSAP256SHA256WithDERNoPrefixPublicKey(pubKey crypto.PublicKey) (*tinkecdsa.PublicKey, error) {
 	ecdsaPubKey, ok := pubKey.(*ecdsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not an ECDSA public key: %v", pubKey)
+		return nil, fmt.Errorf("public key is not an ECDSA public key: %T", pubKey)
 	}
 	ecdhPubKey, err := ecdsaPubKey.ECDH()
 	if err != nil {
@@ -105,7 +105,7 @@ func PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes []byte) (*keyset.Handle, error)
 	}
 	rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not a RSA public key: %v", publicKey)
+		return nil, fmt.Errorf("public key is not a RSA public key: %T", publicKey)
 	}
 	// Turn this into a Tink key.
 	params, err := rsassapkcs1.NewParameters(rsaPublicKey.N.BitLen(), rsassapkcs1.SHA256, f4, rsassapkcs1.VariantNoPrefix)
@@ -138,7 +138,7 @@ func PemToRsaSsaPssSha256KeysetHandle(pemBytes []byte) (*keyset.Handle, error) {
 	}
 	rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not a RSA public key: %v", publicKey)
+		return nil, fmt.Errorf("public key is not a RSA public key: %T", publicKey)
 	}
 	// Turn this into a Tink key.
 	params, err := rsassapss.NewParameters(rsassapss.ParametersValues{

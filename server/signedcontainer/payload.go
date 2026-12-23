@@ -77,13 +77,13 @@ type Image struct {
 func (p *Payload) PublicKey() ([]byte, error) {
 	publicKey, ok := p.Optional[publicKey].(string)
 	if !ok {
-		return nil, fmt.Errorf("public key not found in the Optional field of payload: %v", p)
+		return nil, errors.New("public key not found in the Optional field of payload")
 	}
 
 	// Decode the unpadded base64 encoding public key.
 	publicKeyBytes, err := unpaddedEncoding.DecodeString(publicKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode public key string as base64 [%v]: %v", publicKey, err)
+		return nil, fmt.Errorf("failed to decode public key string as base64: %v", err)
 	}
 
 	// Check if the retrieved public key is PEM formatted.
@@ -104,11 +104,11 @@ var signingAlgorithmValue = map[string]signingAlgorithm{
 func (p *Payload) sigAlg() (signingAlgorithm, error) {
 	alg, ok := p.Optional[sigAlgURL].(string)
 	if !ok {
-		return unspecified, fmt.Errorf("signing algorithm not found in the Optional field of payload: %v", p)
+		return unspecified, errors.New("signing algorithm not found in the Optional field of payload")
 	}
 	algVal, ok := signingAlgorithmValue[alg]
 	if !ok || algVal == unspecified {
-		return unspecified, fmt.Errorf("unsupported signing algorithm: %s", alg)
+		return unspecified, errors.New("unsupported signing algorithm")
 	}
 	return algVal, nil
 }
@@ -117,10 +117,10 @@ func (p *Payload) sigAlg() (signingAlgorithm, error) {
 func UnmarshalAndValidate(data []byte) (*Payload, error) {
 	var pl Payload
 	if err := json.Unmarshal(data, &pl); err != nil {
-		return nil, err
+		return nil, errors.New("invalid Cosign signature payload JSON")
 	}
 	if pl.Critical.Type != criticalType {
-		return nil, fmt.Errorf("unknown critical type for Cosign signature payload: %s", pl.Critical.Type)
+		return nil, errors.New("unknown critical type for Cosign signature payload")
 	}
 	return &pl, nil
 }
