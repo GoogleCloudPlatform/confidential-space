@@ -6,6 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+
+	"github.com/GoogleCloudPlatform/confidential-space/server/signedcontainer/internal/convert"
 )
 
 const (
@@ -78,6 +80,10 @@ func (p *Payload) PublicKey() ([]byte, error) {
 	publicKey, ok := p.Optional[publicKey].(string)
 	if !ok {
 		return nil, fmt.Errorf("public key not found in the Optional field of payload: %v", p)
+	}
+
+	if unpaddedEncoding.DecodedLen(len(publicKey)) > convert.MaxPublicKeyPEMSize {
+		return nil, fmt.Errorf("public key exceeds %d bytes", convert.MaxPublicKeyPEMSize)
 	}
 
 	// Decode the unpadded base64 encoding public key.
