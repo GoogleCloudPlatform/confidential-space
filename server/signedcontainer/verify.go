@@ -111,17 +111,23 @@ func verifySignature(imageDigest string, sig *ImageSignature) (*VerifiedSignatur
 		return nil, errors.New("container image signature is nil")
 	}
 
-	payload, err := UnmarshalAndValidate(sig.Payload)
+	payload, err := unmarshalVerificationPayload(sig.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %v", err)
 	}
 
-	publicKey, err := payload.PublicKey()
+	if payload.Optional == nil || !payload.Optional.PublicKey.ok {
+		return nil, errors.New("public key not found in the Optional field of payload")
+	}
+	publicKey, err := decodePublicKey(payload.Optional.PublicKey.value)
 	if err != nil {
 		return nil, err
 	}
 
-	sigAlg, err := payload.sigAlg()
+	if !payload.Optional.SigAlg.ok {
+		return nil, errors.New("signing algorithm not found in the Optional field of payload")
+	}
+	sigAlg, err := parseSigningAlgorithm(payload.Optional.SigAlg.value)
 	if err != nil {
 		return nil, err
 	}
