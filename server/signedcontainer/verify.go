@@ -21,7 +21,11 @@ type ImageSignature struct {
 	Signature []byte
 }
 
-const maxSignatureCount = 300
+const (
+	maxSignatureCount = 300
+	// maxSignatureSize is the byte length of an RSA-16384 signature, the largest supported.
+	maxSignatureSize = 2048
+)
 
 // VerifiedSignature contains information about a successfully verified signature.
 type VerifiedSignature struct {
@@ -90,6 +94,9 @@ var encoding = base64.StdEncoding
 // This will generate a keyID that aligns with this openssl command:
 // openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
 func ComputeKeyID(pemBytes []byte) (string, error) {
+	if len(pemBytes) > convert.MaxPublicKeyPEMSize {
+		return "", fmt.Errorf("public key exceeds %d bytes", convert.MaxPublicKeyPEMSize)
+	}
 	derBlock, rest := pem.Decode(pemBytes)
 	if derBlock == nil {
 		return "", errors.New("could not decode public key bytes as PEM")
@@ -110,18 +117,27 @@ func verifySignature(imageDigest string, sig *ImageSignature) (*VerifiedSignatur
 	if sig == nil {
 		return nil, errors.New("container image signature is nil")
 	}
+	if len(sig.Signature) > maxSignatureSize {
+		return nil, fmt.Errorf("signature exceeds %d bytes", maxSignatureSize)
+	}
 
-	payload, err := UnmarshalAndValidate(sig.Payload)
+	payload, err := unmarshalVerificationPayload(sig.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal payload: %v", err)
 	}
 
-	publicKey, err := payload.PublicKey()
+	if payload.Optional == nil || payload.Optional.PublicKey == nil {
+		return nil, errors.New("public key not found in the Optional field of payload")
+	}
+	publicKey, err := decodePublicKey(*payload.Optional.PublicKey)
 	if err != nil {
 		return nil, err
 	}
 
-	sigAlg, err := payload.sigAlg()
+	if payload.Optional.SigAlg == nil {
+		return nil, errors.New("signing algorithm not found in the Optional field of payload")
+	}
+	sigAlg, err := parseSigningAlgorithm(*payload.Optional.SigAlg)
 	if err != nil {
 		return nil, err
 	}
