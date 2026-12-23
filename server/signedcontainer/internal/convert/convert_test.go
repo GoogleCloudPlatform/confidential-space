@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"strings"
 	"testing"
 
@@ -622,5 +623,36 @@ func TestPemFromRsaSsaPkcs1Sha256KeysetHandle_failsWithEmptyHandle(t *testing.T)
 	handle := &keyset.Handle{}
 	if _, err := PemFromRsaSsaPkcs1Sha256KeysetHandle(handle); err == nil {
 		t.Error("PemFromRsaSsaPkcs1Sha256KeysetHandle(handle) err = nil, want error")
+	}
+}
+
+func TestConvertErrorsOmitUntrustedData(t *testing.T) {
+	const untrustedMarker = "untrusted-input-marker"
+	badBlockPEM := string(pem.EncodeToMemory(&pem.Block{Type: untrustedMarker}))
+	testCases := []struct {
+		name      string
+		convert   func([]byte) (*keyset.Handle, error)
+		pem       string
+		untrusted string
+		wantInErr string
+	}{
+		{"unsupported_PEM_block_type", PemToRsaSsaPkcs1Sha256KeysetHandle, badBlockPEM, untrustedMarker, "unsupported PEM block type"},
+		{"ECDSA_given_RSA_key", PemToECDSAP256Sha256WithDEREncodingKeysetHandle, rsaPubKeyPKIX, "{", "*rsa.PublicKey"},
+		{"PKCS1_given_ECDSA_key", PemToRsaSsaPkcs1Sha256KeysetHandle, ecdsaPubKey, "{", "*ecdsa.PublicKey"},
+		{"PSS_given_ECDSA_key", PemToRsaSsaPssSha256KeysetHandle, ecdsaPubKey, "{", "*ecdsa.PublicKey"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.convert([]byte(tc.pem))
+			if err == nil {
+				t.Fatal("err = nil, want error")
+			}
+			if strings.Contains(err.Error(), tc.untrusted) {
+				t.Errorf("err = %q, must not contain untrusted data %q", err, tc.untrusted)
+			}
+			if !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Errorf("err = %q, want substring %q", err, tc.wantInErr)
+			}
+		})
 	}
 }

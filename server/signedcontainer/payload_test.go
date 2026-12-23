@@ -2,10 +2,13 @@ package signedcontainer
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 )
+
+const untrustedMarker = "untrusted-input-marker"
 
 const pubKey = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCNEi/TiRoeS29nnSCTGX61+Z/3
@@ -179,6 +182,44 @@ func TestSigAlgError(t *testing.T) {
 			}
 			if gotSigAlg != tc.expected {
 				t.Errorf("SigAlg() did not return expected algoithm: got %v, want %v", gotSigAlg, tc.expected)
+			}
+		})
+	}
+}
+
+func errOf[T any](_ T, err error) error { return err }
+
+func TestPayloadErrorsOmitUntrustedValues(t *testing.T) {
+	const untrustedNumber = "31337313373133731337"
+	payload := func(optional map[string]any) *Payload {
+		return &Payload{
+			Critical: Critical{Identity: Identity{DockerReference: untrustedMarker}, Type: criticalType},
+			Optional: optional,
+		}
+	}
+	testCases := []struct {
+		name      string
+		err       error
+		untrusted string
+		wantInErr string
+	}{
+		{"unknown_critical_type", errOf(UnmarshalAndValidate([]byte(`{"critical":{"type":"` + untrustedMarker + `"}}`))), untrustedMarker, "unknown critical type"},
+		{"overflowing_number", errOf(UnmarshalAndValidate([]byte(`{"optional":{"x":` + untrustedNumber + `e1000}}`))), untrustedNumber, "invalid Cosign signature payload JSON"},
+		{"missing_public_key", errOf(payload(nil).PublicKey()), untrustedMarker, "public key not found"},
+		{"invalid_base64_public_key", errOf(payload(map[string]any{publicKey: "!!!" + untrustedMarker}).PublicKey()), untrustedMarker, "failed to decode public key string as base64"},
+		{"missing_sig_alg", errOf(payload(nil).sigAlg()), untrustedMarker, "signing algorithm not found"},
+		{"unsupported_sig_alg", errOf(payload(map[string]any{sigAlgURL: untrustedMarker}).sigAlg()), untrustedMarker, "unsupported signing algorithm"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("err = nil, want error")
+			}
+			if strings.Contains(tc.err.Error(), tc.untrusted) {
+				t.Errorf("err = %q, must not contain untrusted input %q", tc.err, tc.untrusted)
+			}
+			if !strings.Contains(tc.err.Error(), tc.wantInErr) {
+				t.Errorf("err = %q, want substring %q", tc.err, tc.wantInErr)
 			}
 		})
 	}
