@@ -2,6 +2,7 @@
 package signedcontainer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -21,7 +22,14 @@ type ImageSignature struct {
 	Signature []byte
 }
 
-const maxSignatureCount = 300
+const (
+	maxSignatureCount    = 300
+	maxVerifyConcurrency = 8
+)
+
+// ErrTooManySignatures is returned by Verify and VerifyContext when the number of
+// signatures exceeds the supported limit.
+var ErrTooManySignatures = errors.New("too many signatures")
 
 // VerifiedSignature contains information about a successfully verified signature.
 type VerifiedSignature struct {
@@ -36,35 +44,69 @@ type VerifyResult struct {
 	Errors   []error
 }
 
-// Verify attempts to verify the provided signatures with imageDigest and returns a VerifyResults
-// object, which contains successfully verified signatures and the errors that arose from verification errors.
+// Verify is like VerifyContext but uses context.Background.
 func Verify(imageDigest string, signatures []*ImageSignature) (*VerifyResult, error) {
+	return VerifyContext(context.Background(), imageDigest, signatures)
+}
+
+// VerifyContext verifies each of the signatures against imageDigest and returns
+// a VerifyResult. Each signature populates exactly one entry in either
+// VerifyResult.Verified or VerifyResult.Errors, in input order.
+//
+// Signatures are verified concurrently by a bounded number of goroutines.
+// VerifyContext returns an error wrapping ErrTooManySignatures if the number of
+// signatures exceeds the supported limit. If ctx is done before verification
+// completes, VerifyContext returns nil and ctx.Err().
+func VerifyContext(ctx context.Context, imageDigest string, signatures []*ImageSignature) (*VerifyResult, error) {
+	return verifySignatures(ctx, imageDigest, signatures, verifySignature)
+}
+
+func verifySignatures(ctx context.Context, imageDigest string, signatures []*ImageSignature, verifyFn func(string, *ImageSignature) (*VerifiedSignature, error)) (*VerifyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	numSignatures := len(signatures)
 	if numSignatures == 0 {
 		return &VerifyResult{}, nil
 	}
 	if numSignatures > maxSignatureCount {
-		return &VerifyResult{}, fmt.Errorf("got %v signatures, should be less than the limit %d", numSignatures, maxSignatureCount)
+		return nil, fmt.Errorf("%w: got %d signatures, limit is %d", ErrTooManySignatures, numSignatures, maxSignatureCount)
 	}
 
 	validSigs := make([]*VerifiedSignature, numSignatures)
 	validationErrs := make([]error, numSignatures)
 
-	// Perform signature verification.
+	indices := make(chan int)
 	var wg sync.WaitGroup
-	for i, sig := range signatures {
+	for i := 0; i < min(numSignatures, maxVerifyConcurrency); i++ {
 		wg.Add(1)
-		go func(index int, s *ImageSignature) {
+		go func() {
 			defer wg.Done()
-			verified, err := verifySignature(imageDigest, s)
-			if err != nil {
-				validationErrs[index] = err
-			} else {
-				validSigs[index] = verified
+			for i := range indices {
+				if ctx.Err() != nil {
+					return
+				}
+				validSigs[i], validationErrs[i] = verifyFn(imageDigest, signatures[i])
 			}
-		}(i, sig)
+		}()
 	}
+dispatch:
+	for i := range signatures {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case indices <- i:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(indices)
 	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	var sigs []*VerifiedSignature
 	for _, sig := range validSigs {
@@ -80,8 +122,7 @@ func Verify(imageDigest string, signatures []*ImageSignature) (*VerifyResult, er
 		}
 	}
 
-	return &VerifyResult{sigs, errs}, nil
-
+	return &VerifyResult{Verified: sigs, Errors: errs}, nil
 }
 
 var encoding = base64.StdEncoding

@@ -80,10 +80,13 @@ Validates container image signatures.
 
 ```golang
 func Verify(imageDigest string, signatures []*ImageSignature) (*VerifyResult, error)
+func VerifyContext(ctx context.Context, imageDigest string, signatures []*ImageSignature) (*VerifyResult, error)
 ```
 
-The `Verify` function accepts an image digest and list of signatures and outputs a `VerifyResult` object containing the following:
+`VerifyContext` accepts a `context.Context` for cancellation and verifies signatures with a bounded number of goroutines. `Verify` calls `VerifyContext` with `context.Background()`. Both return `nil` and an error wrapping `ErrTooManySignatures` if `signatures` exceeds the supported limit. If `ctx` is canceled or its deadline expires before verification finishes, `VerifyContext` returns `nil` and `ctx.Err()` with no partial `VerifyResult`.
+
+Each function accepts an image digest and list of signatures and outputs a `VerifyResult` object containing the following:
 - `Verified` - containing information about the signatures that were successfully verified
 - `Errors` - containing error information about the signatures that could not be verified.
 
-Each element in `signatures` populates a value in either `Verified` or `Errors`. In other words, `len(signatures) == len(VerifyResult.Verified) + len(VerifyResult.Errors)`
+When `err == nil`, each element in `signatures` populates a value in either `Verified` or `Errors`. In other words, `len(signatures) == len(VerifyResult.Verified) + len(VerifyResult.Errors)`

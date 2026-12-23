@@ -1,11 +1,15 @@
 package signedcontainer
 
 import (
+	"context"
 	"encoding/base64"
-
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -86,16 +90,16 @@ func testSig(t *testing.T) (*ImageSignature, *VerifiedSignature) {
 	sigAlg := "ECDSA_P256_SHA256"
 
 	return &ImageSignature{
-			Payload:   []byte(fmt.Sprintf(testPayloadFmt, encodedPubKey, sigAlg)),
-			Signature: sigBytes,
-		}, &VerifiedSignature{
-			KeyID:     keyID,
-			Signature: base64.StdEncoding.EncodeToString(sigBytes),
-			Alg:       sigAlg,
-		}
+		Payload:   []byte(fmt.Sprintf(testPayloadFmt, encodedPubKey, sigAlg)),
+		Signature: sigBytes,
+	}, &VerifiedSignature{
+		KeyID:     keyID,
+		Signature: base64.StdEncoding.EncodeToString(sigBytes),
+		Alg:       sigAlg,
+	}
 }
 
-func TestVerify(t *testing.T) {
+func TestVerifyContext(t *testing.T) {
 	invalidSignature := &ImageSignature{
 		Payload:   []byte("invalid payload"),
 		Signature: []byte("invalid signature"),
@@ -110,42 +114,42 @@ func TestVerify(t *testing.T) {
 		numExpectedErrors        int
 	}{
 		{
-			name:                     "valid signatures",
+			name:                     "valid_signatures",
 			imageDigest:              validImageDigest,
 			containerImageSignatures: []*ImageSignature{validImageSig},
 			expectedSignatures:       []*VerifiedSignature{validVerifiedSig},
 			numExpectedErrors:        0,
 		},
 		{
-			name:                     "empty list of signatures",
+			name:                     "empty_list_of_signatures",
 			imageDigest:              validImageDigest,
 			containerImageSignatures: []*ImageSignature{},
 			expectedSignatures:       nil,
 			numExpectedErrors:        0,
 		},
 		{
-			name:                     "nil signatures",
+			name:                     "nil_signatures",
 			imageDigest:              validImageDigest,
 			containerImageSignatures: nil,
 			expectedSignatures:       nil,
 			numExpectedErrors:        0,
 		},
 		{
-			name:                     "invalid signatures",
+			name:                     "invalid_signatures",
 			imageDigest:              validImageDigest,
 			containerImageSignatures: []*ImageSignature{invalidSignature},
 			expectedSignatures:       nil,
 			numExpectedErrors:        1,
 		},
 		{
-			name:                     "valid, invalid, and nil signatures",
+			name:                     "valid_invalid_and_nil_signatures",
 			imageDigest:              validImageDigest,
 			containerImageSignatures: []*ImageSignature{validImageSig, invalidSignature, nil},
 			expectedSignatures:       []*VerifiedSignature{validVerifiedSig},
 			numExpectedErrors:        2,
 		},
 		{
-			name:                     "mismatched image digest",
+			name:                     "mismatched_image_digest",
 			imageDigest:              "sha256:845f77fab71033404f4cfceaa1ddb27b70c3551ceb22a5e7f4498cdda6c9daea",
 			containerImageSignatures: []*ImageSignature{validImageSig},
 			expectedSignatures:       nil,
@@ -155,30 +159,230 @@ func TestVerify(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			results, err := Verify(tc.imageDigest, tc.containerImageSignatures)
+			results, err := VerifyContext(t.Context(), tc.imageDigest, tc.containerImageSignatures)
 			if err != nil {
-				t.Fatalf("Verify(%v, %v) returned error: %v", tc.imageDigest, tc.containerImageSignatures, err)
+				t.Fatalf("VerifyContext(%v, %v) returned error: %v", tc.imageDigest, tc.containerImageSignatures, err)
 			}
 
 			verifiedSigs := results.Verified
 			verifyErrors := results.Errors
 
 			if len(verifyErrors) != tc.numExpectedErrors {
-				t.Errorf("Verify(%v, %v) did not return number of expected partial errors, got %d, want %d", tc.imageDigest, tc.containerImageSignatures, len(verifyErrors), tc.numExpectedErrors)
+				t.Errorf("VerifyContext(%v, %v) did not return number of expected partial errors, got %d, want %d", tc.imageDigest, tc.containerImageSignatures, len(verifyErrors), tc.numExpectedErrors)
 			}
-			if diff := cmp.Diff(verifiedSigs, tc.expectedSignatures, protocmp.Transform()); diff != "" {
-				t.Errorf("Verify(%v, %v) returned unexpected signatures diff (-want +got):\n%s", tc.imageDigest, tc.containerImageSignatures, diff)
+			if diff := cmp.Diff(tc.expectedSignatures, verifiedSigs, protocmp.Transform()); diff != "" {
+				t.Errorf("VerifyContext(%v, %v) returned unexpected signatures diff (-want +got):\n%s", tc.imageDigest, tc.containerImageSignatures, diff)
 			}
 		})
 	}
 }
 
+func TestVerifyContextPreservesOrderAcrossWorkers(t *testing.T) {
+	ecdsaKeyID, err := ComputeKeyID([]byte(ecdsaPubKey))
+	if err != nil {
+		t.Fatalf("ComputeKeyID(ecdsaPubKey) failed: %v", err)
+	}
+	rsaKeyID, err := ComputeKeyID([]byte(rsaPubKey))
+	if err != nil {
+		t.Fatalf("ComputeKeyID(rsaPubKey) failed: %v", err)
+	}
+
+	type sigFixture struct {
+		sig  *ImageSignature
+		want *VerifiedSignature
+	}
+	var validFixtures []sigFixture
+	for _, tc := range []struct {
+		alg    signingAlgorithm
+		pubKey string
+		keyID  string
+	}{
+		{alg: ecdsaP256Sha256, pubKey: ecdsaPubKey, keyID: ecdsaKeyID},
+		{alg: rsasaaPkcs1v15Sha256, pubKey: rsaPubKey, keyID: rsaKeyID},
+		{alg: rsassaPssSha256, pubKey: rsaPubKey, keyID: rsaKeyID},
+	} {
+		sigBytes := decodedSig(t, tc.alg)
+		validFixtures = append(validFixtures, sigFixture{
+			sig: &ImageSignature{
+				Payload:   []byte(fmt.Sprintf(payloadFmt, unpaddedEncoding.EncodeToString([]byte(tc.pubKey)), tc.alg.string())),
+				Signature: sigBytes,
+			},
+			want: &VerifiedSignature{
+				KeyID:     tc.keyID,
+				Signature: base64.StdEncoding.EncodeToString(sigBytes),
+				Alg:       tc.alg.string(),
+			},
+		})
+	}
+	type invalidFixture struct {
+		sig        *ImageSignature
+		wantSubstr string
+	}
+	invalidFixtures := []invalidFixture{
+		{sig: nil, wantSubstr: "nil"},
+		{sig: &ImageSignature{Payload: []byte("invalid payload"), Signature: []byte("invalid signature")}, wantSubstr: "failed to unmarshal payload"},
+	}
+
+	var signatures []*ImageSignature
+	var wantVerified []*VerifiedSignature
+	var wantErrSubstrs []string
+	for i := range 20 {
+		valid := validFixtures[i%len(validFixtures)]
+		invalid := invalidFixtures[i%len(invalidFixtures)]
+		signatures = append(signatures, valid.sig, invalid.sig)
+		wantVerified = append(wantVerified, valid.want)
+		wantErrSubstrs = append(wantErrSubstrs, invalid.wantSubstr)
+	}
+
+	got, err := VerifyContext(t.Context(), validImageDigest, signatures)
+	if err != nil {
+		t.Fatalf("VerifyContext(ctx, %q, %d signatures) returned error: %v", validImageDigest, len(signatures), err)
+	}
+	if diff := cmp.Diff(wantVerified, got.Verified); diff != "" {
+		t.Errorf("VerifyContext(ctx, %q, %d signatures) returned unexpected verified signatures diff (-want +got):\n%s", validImageDigest, len(signatures), diff)
+	}
+	if len(got.Errors) != len(wantErrSubstrs) {
+		t.Fatalf("VerifyContext(ctx, %q, %d signatures) error count = %d, want %d", validImageDigest, len(signatures), len(got.Errors), len(wantErrSubstrs))
+	}
+	for i, wantSubstr := range wantErrSubstrs {
+		if !strings.Contains(got.Errors[i].Error(), wantSubstr) {
+			t.Errorf("VerifyContext(ctx, %q, %d signatures) error[%d] = %q, want substring %q", validImageDigest, len(signatures), i, got.Errors[i], wantSubstr)
+		}
+	}
+}
+
+func TestVerifyContextMidFlightCancellationAndConcurrencyBound(t *testing.T) {
+	const totalSignatures = 32
+	signatures := make([]*ImageSignature, totalSignatures)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var inFlight atomic.Int32
+	var maxObserved atomic.Int32
+	var totalCalls atomic.Int32
+	allWorkersActive := make(chan struct{})
+	var closeAllWorkersOnce sync.Once
+	releaseWorkers := make(chan struct{})
+
+	type verifyOutcome struct {
+		result *VerifyResult
+		err    error
+	}
+	done := make(chan verifyOutcome, 1)
+	go func() {
+		got, err := verifySignatures(ctx, validImageDigest, signatures, func(string, *ImageSignature) (*VerifiedSignature, error) {
+			totalCalls.Add(1)
+			cur := inFlight.Add(1)
+			for {
+				prev := maxObserved.Load()
+				if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur == maxVerifyConcurrency {
+				closeAllWorkersOnce.Do(func() {
+					close(allWorkersActive)
+				})
+			}
+			<-releaseWorkers
+			inFlight.Add(-1)
+			return &VerifiedSignature{}, nil
+		})
+		done <- verifyOutcome{result: got, err: err}
+	}()
+
+	<-allWorkersActive
+	cancel()
+	select {
+	case outcome := <-done:
+		close(releaseWorkers)
+		t.Fatalf("verifySignatures(ctx, %q, %d signatures) returned (%+v, %v) before in-flight workers unblocked", validImageDigest, len(signatures), outcome.result, outcome.err)
+	default:
+	}
+
+	close(releaseWorkers)
+	outcome := <-done
+
+	if !errors.Is(outcome.err, context.Canceled) {
+		t.Errorf("verifySignatures(ctx, %q, %d signatures) error = %v, want %v", validImageDigest, len(signatures), outcome.err, context.Canceled)
+	}
+	if outcome.result != nil {
+		t.Errorf("verifySignatures(ctx, %q, %d signatures) = %+v, want nil", validImageDigest, len(signatures), outcome.result)
+	}
+	if got := maxObserved.Load(); got != maxVerifyConcurrency {
+		t.Errorf("verifySignatures(ctx, %q, %d signatures) max concurrency = %d, want %d", validImageDigest, len(signatures), got, maxVerifyConcurrency)
+	}
+	if got := totalCalls.Load(); got >= totalSignatures {
+		t.Errorf("verifySignatures(ctx, %q, %d signatures) invoked verifyFn %d times, want fewer than %d", validImageDigest, len(signatures), got, totalSignatures)
+	}
+	if got := inFlight.Load(); got != 0 {
+		t.Errorf("verifySignatures(ctx, %q, %d signatures) left %d workers in flight after return, want 0", validImageDigest, len(signatures), got)
+	}
+}
+
+func TestVerifyContextCanceled(t *testing.T) {
+	validImageSig, _ := testSig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	got, err := VerifyContext(ctx, validImageDigest, []*ImageSignature{validImageSig})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("VerifyContext(canceled ctx, %q, 1 valid signature) error = %v, want %v", validImageDigest, err, context.Canceled)
+	}
+	if got != nil {
+		t.Errorf("VerifyContext(canceled ctx, %q, 1 valid signature) = %+v, want nil", validImageDigest, got)
+	}
+}
+
+func TestVerifyContextDeadlineExceeded(t *testing.T) {
+	validImageSig, _ := testSig(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	got, err := VerifyContext(ctx, validImageDigest, []*ImageSignature{validImageSig})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("VerifyContext(expired ctx, %q, 1 valid signature) error = %v, want %v", validImageDigest, err, context.DeadlineExceeded)
+	}
+	if got != nil {
+		t.Errorf("VerifyContext(expired ctx, %q, 1 valid signature) = %+v, want nil", validImageDigest, got)
+	}
+}
+
+func TestVerify(t *testing.T) {
+	validImageSig, validVerifiedSig := testSig(t)
+
+	got, err := Verify(validImageDigest, []*ImageSignature{validImageSig})
+	if err != nil {
+		t.Fatalf("Verify(%q, 1 valid signature) returned error: %v", validImageDigest, err)
+	}
+	want := &VerifyResult{Verified: []*VerifiedSignature{validVerifiedSig}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Verify(%q, 1 valid signature) returned unexpected result diff (-want +got):\n%s", validImageDigest, diff)
+	}
+}
+
 func TestVerifyWithTooManySignatures(t *testing.T) {
 	signatures := make([]*ImageSignature, maxSignatureCount+1)
-	_, err := Verify("sha256:9494e567c7c44e8b9f8808c1658a47c9b7979ef3cceef10f48754fc2706802ba", signatures)
-	if err == nil {
-		t.Errorf("Verify did not return expected error, got nil, but want error")
-	}
+
+	t.Run("verify", func(t *testing.T) {
+		got, err := Verify(validImageDigest, signatures)
+		if !errors.Is(err, ErrTooManySignatures) {
+			t.Errorf("Verify(%q, %d signatures) error = %v, want %v", validImageDigest, len(signatures), err, ErrTooManySignatures)
+		}
+		if got != nil {
+			t.Errorf("Verify(%q, %d signatures) = %+v, want nil", validImageDigest, len(signatures), got)
+		}
+	})
+	t.Run("verify_context", func(t *testing.T) {
+		got, err := VerifyContext(t.Context(), validImageDigest, signatures)
+		if !errors.Is(err, ErrTooManySignatures) {
+			t.Errorf("VerifyContext(ctx, %q, %d signatures) error = %v, want %v", validImageDigest, len(signatures), err, ErrTooManySignatures)
+		}
+		if got != nil {
+			t.Errorf("VerifyContext(ctx, %q, %d signatures) = %+v, want nil", validImageDigest, len(signatures), got)
+		}
+	})
 }
 
 func TestVerifySignature(t *testing.T) {
