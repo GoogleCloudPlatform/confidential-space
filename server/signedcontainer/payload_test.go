@@ -2,6 +2,7 @@ package signedcontainer
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -181,5 +182,18 @@ func TestSigAlgError(t *testing.T) {
 				t.Errorf("SigAlg() did not return expected algoithm: got %v, want %v", gotSigAlg, tc.expected)
 			}
 		})
+	}
+}
+
+func TestPublicKeyRejectsOversizedKeyBeforeDecode(t *testing.T) {
+	// '!' is not valid base64, so only a check made before decoding rejects this key on size.
+	encodedKey := strings.Repeat("!", unpaddedEncoding.EncodedLen(maxPublicKeyPEMSize+1))
+	p := &Payload{Optional: map[string]any{publicKey: encodedKey}}
+	_, err := p.PublicKey()
+	if err == nil {
+		t.Fatalf("p.PublicKey(%d-byte encoded key) err = nil, want error", len(encodedKey))
+	}
+	if strings.Contains(err.Error(), "base64") {
+		t.Errorf("p.PublicKey(%d-byte encoded key) err = %q, want a size error raised before base64 decoding", len(encodedKey), err)
 	}
 }
