@@ -1,8 +1,13 @@
 package signedcontainer
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
-
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"testing"
@@ -462,5 +467,43 @@ func TestComputeKeyID(t *testing.T) {
 				t.Errorf("ComputeKeyID() did not return expected public key ID for test case %v, got %v, but want %v", tc.name, gotKeyID, tc.wantKeyID)
 			}
 		})
+	}
+}
+
+func TestVerifySignatureWithLargeCustomAnnotation(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey() failed: %v", err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		t.Fatalf("x509.MarshalPKIXPublicKey() failed: %v", err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	wantKeyID, err := ComputeKeyID(pubPEM)
+	if err != nil {
+		t.Fatalf("ComputeKeyID() failed: %v", err)
+	}
+	payload := []byte(`{"critical":{"image":{"docker-manifest-digest":"` + validImageDigest + `"},"type":"` + criticalType + `"},"optional":{` +
+		`"custom/large":[{}` + strings.Repeat(`,{}`, 1<<18-1) + `],` +
+		`"dev.cosignproject.cosign/pub":"` + unpaddedEncoding.EncodeToString(pubPEM) + `",` +
+		`"dev.cosignproject.cosign/sigalg":"ECDSA_P256_SHA256"}}`)
+	digest := sha256.Sum256(payload)
+	signature, err := ecdsa.SignASN1(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("ecdsa.SignASN1() failed: %v", err)
+	}
+
+	got, err := verifySignature(validImageDigest, &ImageSignature{Payload: payload, Signature: signature})
+	if err != nil {
+		t.Fatalf("verifySignature() failed: %v", err)
+	}
+	if got.KeyID != wantKeyID {
+		t.Errorf("verifySignature() KeyID = %q, want %q", got.KeyID, wantKeyID)
+	}
+
+	signature[len(signature)-1] ^= 0xff
+	if _, err := verifySignature(validImageDigest, &ImageSignature{Payload: payload, Signature: signature}); err == nil || !strings.Contains(err.Error(), "failed to verify signature") {
+		t.Errorf("verifySignature() with tampered signature err = %v, want error containing %q", err, "failed to verify signature")
 	}
 }

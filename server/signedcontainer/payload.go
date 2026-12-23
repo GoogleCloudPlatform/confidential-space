@@ -73,17 +73,51 @@ type Image struct {
 	DockerManifestDigest string `json:"docker-manifest-digest"`
 }
 
+// verificationPayload decodes only the fields verifySignature reads.
+// encoding/json skips unknown optional annotations without allocating them.
+type verificationPayload struct {
+	Critical Critical              `json:"critical"`
+	Optional *verificationOptional `json:"optional"`
+}
+
+type verificationOptional struct {
+	PublicKey optionalString `json:"dev.cosignproject.cosign/pub"`
+	SigAlg    optionalString `json:"dev.cosignproject.cosign/sigalg"`
+}
+
+// optionalString holds the last JSON value decoded into it if that value is a
+// string. Other values clear it like a failed map[string]any .(string) assertion.
+type optionalString struct {
+	value string
+	ok    bool
+}
+
+func (s *optionalString) UnmarshalJSON(data []byte) error {
+	*s = optionalString{}
+	if len(data) == 0 || data[0] != '"' {
+		return nil
+	}
+	if err := json.Unmarshal(data, &s.value); err != nil {
+		return err
+	}
+	s.ok = true
+	return nil
+}
+
 // PublicKey retrieves the PEM-encoded public key from the `optional` field of the payload.
 func (p *Payload) PublicKey() ([]byte, error) {
-	publicKey, ok := p.Optional[publicKey].(string)
+	key, ok := p.Optional[publicKey].(string)
 	if !ok {
 		return nil, fmt.Errorf("public key not found in the Optional field of payload: %v", p)
 	}
+	return decodePublicKey(key)
+}
 
+func decodePublicKey(encodedKey string) ([]byte, error) {
 	// Decode the unpadded base64 encoding public key.
-	publicKeyBytes, err := unpaddedEncoding.DecodeString(publicKey)
+	publicKeyBytes, err := unpaddedEncoding.DecodeString(encodedKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode public key string as base64 [%v]: %v", publicKey, err)
+		return nil, fmt.Errorf("failed to decode public key string as base64 [%v]: %v", encodedKey, err)
 	}
 
 	// Check if the retrieved public key is PEM formatted.
@@ -100,12 +134,7 @@ var signingAlgorithmValue = map[string]signingAlgorithm{
 	"ECDSA_P256_SHA256":             ecdsaP256Sha256,
 }
 
-// sigAlg retrieves the signing algorithm from the `optional` field of the payload.
-func (p *Payload) sigAlg() (signingAlgorithm, error) {
-	alg, ok := p.Optional[sigAlgURL].(string)
-	if !ok {
-		return unspecified, fmt.Errorf("signing algorithm not found in the Optional field of payload: %v", p)
-	}
+func parseSigningAlgorithm(alg string) (signingAlgorithm, error) {
 	algVal, ok := signingAlgorithmValue[alg]
 	if !ok || algVal == unspecified {
 		return unspecified, fmt.Errorf("unsupported signing algorithm: %s", alg)
@@ -116,6 +145,17 @@ func (p *Payload) sigAlg() (signingAlgorithm, error) {
 // UnmarshalAndValidate unmarshals a payload from JSON and performs checks on the payload.
 func UnmarshalAndValidate(data []byte) (*Payload, error) {
 	var pl Payload
+	if err := json.Unmarshal(data, &pl); err != nil {
+		return nil, err
+	}
+	if pl.Critical.Type != criticalType {
+		return nil, fmt.Errorf("unknown critical type for Cosign signature payload: %s", pl.Critical.Type)
+	}
+	return &pl, nil
+}
+
+func unmarshalVerificationPayload(data []byte) (*verificationPayload, error) {
+	var pl verificationPayload
 	if err := json.Unmarshal(data, &pl); err != nil {
 		return nil, err
 	}

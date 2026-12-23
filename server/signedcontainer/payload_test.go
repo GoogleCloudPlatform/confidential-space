@@ -2,6 +2,8 @@ package signedcontainer
 
 import (
 	"bytes"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -119,27 +121,26 @@ func TestPublicKey(t *testing.T) {
 
 func TestSigAlg(t *testing.T) {
 	testCases := []struct {
-		annotations map[string]any
-		expected    signingAlgorithm
+		alg      string
+		expected signingAlgorithm
 	}{
 		{
-			annotations: map[string]any{sigAlgURL: "RSASSA_PSS_SHA256"},
-			expected:    rsassaPssSha256,
+			alg:      "RSASSA_PSS_SHA256",
+			expected: rsassaPssSha256,
 		},
 		{
-			annotations: map[string]any{sigAlgURL: "RSASSA_PKCS1V15_SHA256"},
-			expected:    rsasaaPkcs1v15Sha256,
+			alg:      "RSASSA_PKCS1V15_SHA256",
+			expected: rsasaaPkcs1v15Sha256,
 		},
 		{
-			annotations: map[string]any{sigAlgURL: "ECDSA_P256_SHA256"},
-			expected:    ecdsaP256Sha256,
+			alg:      "ECDSA_P256_SHA256",
+			expected: ecdsaP256Sha256,
 		},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.annotations[sigAlgURL].(string), func(t *testing.T) {
-			testPayload.Optional = tc.annotations
-			gotSigAlg, err := testPayload.sigAlg()
+		t.Run(tc.alg, func(t *testing.T) {
+			gotSigAlg, err := parseSigningAlgorithm(tc.alg)
 			if err != nil {
 				t.Errorf("SigAlg() returned error %v", err)
 			}
@@ -154,31 +155,138 @@ func TestSigAlg(t *testing.T) {
 func TestSigAlgError(t *testing.T) {
 
 	testCases := []struct {
-		name        string
-		annotations map[string]any
-		expected    signingAlgorithm
+		name     string
+		alg      string
+		expected signingAlgorithm
 	}{
 		{
-			name:        "cosign payload SigAlg() failed with no signing algorithm found",
-			annotations: nil,
-			expected:    unspecified,
+			name:     "cosign payload SigAlg() failed with empty signing algorithm",
+			alg:      "",
+			expected: unspecified,
 		},
 		{
-			name:        "cosign payload SigAlg() failed with unsupported signing algorithm",
-			annotations: map[string]any{sigAlgURL: "unsupported signing algorithm"},
-			expected:    unspecified,
+			name:     "cosign payload SigAlg() failed with unsupported signing algorithm",
+			alg:      "unsupported signing algorithm",
+			expected: unspecified,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			testPayload.Optional = tc.annotations
-			gotSigAlg, err := testPayload.sigAlg()
+			gotSigAlg, err := parseSigningAlgorithm(tc.alg)
 			if err == nil {
 				t.Error("SigAlg() returned successfully, expected error", err)
 			}
 			if gotSigAlg != tc.expected {
 				t.Errorf("SigAlg() did not return expected algoithm: got %v, want %v", gotSigAlg, tc.expected)
+			}
+		})
+	}
+}
+
+const verificationCriticalJSON = `"critical":{"identity":{"docker-reference":"us-docker.pkg.dev/confidential-space-images-dev/cs-cosign-tests/base"},"image":{"docker-manifest-digest":"sha256:9494e567c7c44e8b9f8808c1658a47c9b7979ef3cceef10f48754fc2706802ba"},"type":"cosign container image signature"}`
+
+func TestUnmarshalVerificationPayloadOptional(t *testing.T) {
+	pub := `"dev.cosignproject.cosign/pub":"` + encodedPublicKey + `"`
+	sigAlg := `"dev.cosignproject.cosign/sigalg":"ECDSA_P256_SHA256"`
+	both := &verificationOptional{
+		PublicKey: optionalString{value: encodedPublicKey, ok: true},
+		SigAlg:    optionalString{value: "ECDSA_P256_SHA256", ok: true},
+	}
+
+	testCases := []struct {
+		name     string
+		optional string
+		want     *verificationOptional
+		wantErr  bool
+	}{
+		{
+			name:     "unknown_fields_skipped",
+			optional: `,"optional":{"custom":{"nested":[1,"}",{"k":null}]},` + pub + `,` + sigAlg + `}`,
+			want:     both,
+		},
+		{
+			name:     "non_string_values_not_found",
+			optional: `,"optional":{"dev.cosignproject.cosign/pub":{"k":"v"},"dev.cosignproject.cosign/sigalg":123}`,
+			want:     &verificationOptional{},
+		},
+		{
+			name:     "duplicate_key_last_value_wins",
+			optional: `,"optional":{` + pub + `,"dev.cosignproject.cosign/pub":null,` + sigAlg + `}`,
+			want:     &verificationOptional{SigAlg: both.SigAlg},
+		},
+		{
+			name:     "duplicate_optional_objects_merge",
+			optional: `,"optional":{` + pub + `},"optional":{` + sigAlg + `}`,
+			want:     both,
+		},
+		{
+			name:     "later_null_optional_clears",
+			optional: `,"optional":{` + pub + `,` + sigAlg + `},"optional":null`,
+		},
+		{
+			name: "missing_optional",
+		},
+		{
+			name:     "non_object_optional",
+			optional: `,"optional":["not","an","object"]`,
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := unmarshalVerificationPayload([]byte(`{` + verificationCriticalJSON + tc.optional + `}`))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unmarshalVerificationPayload() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if diff := cmp.Diff(tc.want, got.Optional, cmp.AllowUnexported(optionalString{})); diff != "" {
+				t.Errorf("unmarshalVerificationPayload() Optional diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestUnmarshalVerificationPayloadSkipsUnknownOptionalFieldsWithoutAllocating(t *testing.T) {
+	// Keys fit the 32-byte stack buffer encoding/json uses to fold field names.
+	// Each longer unknown key costs one short-lived heap buffer.
+	var manyKeys strings.Builder
+	for i := 0; i < 1<<15; i++ {
+		manyKeys.WriteString(`,"k` + strconv.Itoa(i) + `":0`)
+	}
+
+	testCases := []struct {
+		name    string
+		unknown string
+	}{
+		{
+			name:    "large_array",
+			unknown: `,"custom/large":[{}` + strings.Repeat(`,{}`, 1<<18-1) + `]`,
+		},
+		{
+			name:    "many_distinct_keys",
+			unknown: manyKeys.String(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{` + verificationCriticalJSON + `,"optional":{"dev.cosignproject.cosign/pub":"` + encodedPublicKey + `"` + tc.unknown + `,"dev.cosignproject.cosign/sigalg":"ECDSA_P256_SHA256"}}`)
+			var unmarshalErr error
+			allocs := testing.AllocsPerRun(5, func() {
+				if _, err := unmarshalVerificationPayload(raw); err != nil {
+					unmarshalErr = err
+				}
+			})
+			if unmarshalErr != nil {
+				t.Fatalf("unmarshalVerificationPayload() failed: %v", unmarshalErr)
+			}
+			t.Logf("%d-byte payload: %v allocs/run", len(raw), allocs)
+			if allocs > 100 {
+				t.Errorf("unmarshalVerificationPayload() of %d-byte payload: %v allocs/run, want <= 100", len(raw), allocs)
 			}
 		})
 	}
