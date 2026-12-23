@@ -2,7 +2,7 @@ package signedcontainer
 
 import (
 	"encoding/base64"
-
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -174,10 +174,13 @@ func TestVerify(t *testing.T) {
 }
 
 func TestVerifyWithTooManySignatures(t *testing.T) {
-	signatures := make([]*ImageSignature, maxSignatureCount+1)
-	_, err := Verify("sha256:9494e567c7c44e8b9f8808c1658a47c9b7979ef3cceef10f48754fc2706802ba", signatures)
-	if err == nil {
-		t.Errorf("Verify did not return expected error, got nil, but want error")
+	signatures := make([]*ImageSignature, MaxSignatureCount+1)
+	got, err := Verify(validImageDigest, signatures)
+	if !errors.Is(err, ErrTooManySignatures) {
+		t.Errorf("Verify(%q, %d signatures) error = %v, want %v", validImageDigest, len(signatures), err, ErrTooManySignatures)
+	}
+	if got != nil {
+		t.Errorf("Verify(%q, %d signatures) = %+v, want nil", validImageDigest, len(signatures), got)
 	}
 }
 
