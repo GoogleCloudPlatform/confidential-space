@@ -21,7 +21,11 @@ type ImageSignature struct {
 	Signature []byte
 }
 
-const maxSignatureCount = 300
+const (
+	maxSignatureCount = 300
+	// maxSignatureSize is the byte length of an RSA-16384 signature, the largest supported.
+	maxSignatureSize = 2048
+)
 
 // VerifiedSignature contains information about a successfully verified signature.
 type VerifiedSignature struct {
@@ -90,6 +94,9 @@ var encoding = base64.StdEncoding
 // This will generate a keyID that aligns with this openssl command:
 // openssl pkey -pubin -in public_key.pem -outform DER | openssl sha256
 func ComputeKeyID(pemBytes []byte) (string, error) {
+	if len(pemBytes) > maxPublicKeyPEMSize {
+		return "", fmt.Errorf("public key exceeds %d bytes", maxPublicKeyPEMSize)
+	}
 	derBlock, rest := pem.Decode(pemBytes)
 	if derBlock == nil {
 		return "", errors.New("could not decode public key bytes as PEM")
@@ -109,6 +116,9 @@ func ComputeKeyID(pemBytes []byte) (string, error) {
 func verifySignature(imageDigest string, sig *ImageSignature) (*VerifiedSignature, error) {
 	if sig == nil {
 		return nil, errors.New("container image signature is nil")
+	}
+	if len(sig.Signature) > maxSignatureSize {
+		return nil, fmt.Errorf("signature exceeds %d bytes", maxSignatureSize)
 	}
 
 	payload, err := UnmarshalAndValidate(sig.Payload)

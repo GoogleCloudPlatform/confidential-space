@@ -3,8 +3,12 @@ package convert
 import (
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -622,5 +626,78 @@ func TestPemFromRsaSsaPkcs1Sha256KeysetHandle_failsWithEmptyHandle(t *testing.T)
 	handle := &keyset.Handle{}
 	if _, err := PemFromRsaSsaPkcs1Sha256KeysetHandle(handle); err == nil {
 		t.Error("PemFromRsaSsaPkcs1Sha256KeysetHandle(handle) err = nil, want error")
+	}
+}
+
+var rsaConverters = []struct {
+	name    string
+	convert func([]byte) (*keyset.Handle, error)
+}{
+	{name: "pkcs1", convert: PemToRsaSsaPkcs1Sha256KeysetHandle},
+	{name: "pss", convert: PemToRsaSsaPssSha256KeysetHandle},
+}
+
+// rsaPublicKeyPEM returns a PKIX PEM encoding of the RSA public key (n, e).
+func rsaPublicKeyPEM(t *testing.T, n *big.Int, e int) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(&rsa.PublicKey{N: n, E: e})
+	if err != nil {
+		t.Fatalf("x509.MarshalPKIXPublicKey() err = %v, want nil", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+// oddModulus returns an odd integer of exactly bits bits.
+func oddModulus(bits int) *big.Int {
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	return n.SetBit(n, 0, 1)
+}
+
+func TestPemToRsaKeysetHandleRejectsNonF4Exponent(t *testing.T) {
+	publicKey, err := unmarshalPEMToPublicKey([]byte(rsaPubKeyPKIX))
+	if err != nil {
+		t.Fatalf("unmarshalPEMToPublicKey(rsaPubKeyPKIX) err = %v, want nil", err)
+	}
+	n := publicKey.(*rsa.PublicKey).N
+	for _, e := range []int{3, f4 + 2} {
+		pemBytes := rsaPublicKeyPEM(t, n, e)
+		for _, c := range rsaConverters {
+			t.Run(fmt.Sprintf("%s_e_%d", c.name, e), func(t *testing.T) {
+				if _, err := c.convert(pemBytes); err == nil {
+					t.Errorf("%s(rsaPubKeyPKIX, exponent %d) err = nil, want error", c.name, e)
+				}
+			})
+		}
+	}
+}
+
+func TestPemToRsaKeysetHandleRejectsOversizedModulus(t *testing.T) {
+	const bits = maxRSAModulusBits + 1
+	pemBytes := rsaPublicKeyPEM(t, oddModulus(bits), f4)
+	for _, c := range rsaConverters {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := c.convert(pemBytes); err == nil {
+				t.Errorf("%s(%d-bit modulus) err = nil, want error", c.name, bits)
+			}
+		})
+	}
+}
+
+func TestPemToRsaKeysetHandleAcceptsMaxModulus(t *testing.T) {
+	pemBytes := rsaPublicKeyPEM(t, oddModulus(maxRSAModulusBits), f4)
+	for _, c := range rsaConverters {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := c.convert(pemBytes); err != nil {
+				t.Errorf("%s(%d-bit modulus) err = %v, want nil", c.name, maxRSAModulusBits, err)
+			}
+		})
+	}
+}
+
+func TestUnmarshalPEMToPublicKeyRejectsOversizedPEM(t *testing.T) {
+	// pem.Decode ignores trailing data, so only the size limit rejects this input.
+	pemBytes := []byte(rsaPubKeyPKIX + "\n" + strings.Repeat("A", maxPublicKeyPEMSize))
+	if _, err := unmarshalPEMToPublicKey(pemBytes); err == nil {
+		t.Errorf("unmarshalPEMToPublicKey(%d bytes) err = nil, want error", len(pemBytes))
 	}
 }

@@ -16,6 +16,8 @@ const (
 	publicKey = "dev.cosignproject.cosign/pub"
 	// sigAlgURL is the key of the signing algorithm attached to the cosign-generated payload.
 	sigAlgURL = "dev.cosignproject.cosign/sigalg"
+	// maxPublicKeyPEMSize bounds the decoded PEM public key attached to a payload.
+	maxPublicKeyPEMSize = 8 * 1024
 )
 
 type signingAlgorithm int
@@ -78,6 +80,10 @@ func (p *Payload) PublicKey() ([]byte, error) {
 	publicKey, ok := p.Optional[publicKey].(string)
 	if !ok {
 		return nil, fmt.Errorf("public key not found in the Optional field of payload: %v", p)
+	}
+
+	if unpaddedEncoding.DecodedLen(len(publicKey)) > maxPublicKeyPEMSize {
+		return nil, fmt.Errorf("public key exceeds %d bytes", maxPublicKeyPEMSize)
 	}
 
 	// Decode the unpadded base64 encoding public key.
