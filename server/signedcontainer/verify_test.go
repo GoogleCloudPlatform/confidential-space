@@ -1,12 +1,18 @@
 package signedcontainer
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
-
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/confidential-space/server/signedcontainer/internal/convert"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
 )
@@ -213,6 +219,34 @@ func TestVerifySignature(t *testing.T) {
 			}
 			if _, err := verifySignature(validImageDigest, signature); err != nil {
 				t.Errorf("verifySignature() failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifySignatureRejectsInvalidPayloadFields(t *testing.T) {
+	image := `"image":{"docker-manifest-digest":"` + validImageDigest + `"}`
+	pub := `"dev.cosignproject.cosign/pub":"` + unpaddedEncoding.EncodeToString([]byte(ecdsaPubKey)) + `"`
+	sigAlg := `"dev.cosignproject.cosign/sigalg":"ECDSA_P256_SHA256"`
+	testCases := []struct {
+		name    string
+		payload string
+		wantErr string
+	}{
+		{"wrong_critical_type", `{"critical":{` + image + `,"type":"invalid type"},"optional":{` + pub + `,` + sigAlg + `}}`, "failed to unmarshal payload"},
+		{"missing_critical_type", `{"critical":{` + image + `},"optional":{` + pub + `,` + sigAlg + `}}`, "failed to unmarshal payload"},
+		{"missing_optional", `{` + verificationCriticalJSON + `}`, "public key not found"},
+		{"null_optional", `{` + verificationCriticalJSON + `,"optional":null}`, "public key not found"},
+		{"missing_public_key", `{` + verificationCriticalJSON + `,"optional":{` + sigAlg + `}}`, "public key not found"},
+		{"null_public_key", `{` + verificationCriticalJSON + `,"optional":{"dev.cosignproject.cosign/pub":null,` + sigAlg + `}}`, "public key not found"},
+		{"missing_signing_algorithm", `{` + verificationCriticalJSON + `,"optional":{` + pub + `}}`, "signing algorithm not found"},
+		{"null_signing_algorithm", `{` + verificationCriticalJSON + `,"optional":{` + pub + `,"dev.cosignproject.cosign/sigalg":null}}`, "signing algorithm not found"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := &ImageSignature{Payload: []byte(tc.payload), Signature: decodedSig(t, ecdsaP256Sha256)}
+			if _, err := verifySignature(validImageDigest, sig); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("verifySignature(%s) err = %v, want error containing %q", tc.payload, err, tc.wantErr)
 			}
 		})
 	}
@@ -462,5 +496,73 @@ func TestComputeKeyID(t *testing.T) {
 				t.Errorf("ComputeKeyID() did not return expected public key ID for test case %v, got %v, but want %v", tc.name, gotKeyID, tc.wantKeyID)
 			}
 		})
+	}
+}
+
+func TestComputeKeyIDRejectsOversizedPEM(t *testing.T) {
+	pemBytes := []byte(strings.Repeat("\n", convert.MaxPublicKeyPEMSize) + ecdsaPubKey)
+	if _, err := ComputeKeyID(pemBytes); err == nil {
+		t.Errorf("ComputeKeyID(%d bytes) err = nil, want error", len(pemBytes))
+	}
+}
+
+func TestVerifySignatureRejectsOversizedSignature(t *testing.T) {
+	sig, _ := testSig(t)
+	sig.Signature = make([]byte, maxSignatureSize+1)
+	_, err := verifySignature(validImageDigest, sig)
+	if err == nil {
+		t.Fatalf("verifySignature(%d-byte signature) err = nil, want error", len(sig.Signature))
+	}
+	if want := "signature exceeds"; !strings.Contains(err.Error(), want) {
+		t.Errorf("verifySignature(%d-byte signature) err = %q, want it to contain %q", len(sig.Signature), err, want)
+	}
+}
+
+func TestVerifySignatureRejectsOversizedPublicKeyBeforeDecode(t *testing.T) {
+	// '!' is not valid base64, so only a check made before decoding rejects this key on size.
+	encodedKey := strings.Repeat("!", unpaddedEncoding.EncodedLen(convert.MaxPublicKeyPEMSize+1))
+	sig := &ImageSignature{
+		Payload:   []byte(fmt.Sprintf(payloadFmt, encodedKey, "ECDSA_P256_SHA256")),
+		Signature: decodedSig(t, ecdsaP256Sha256),
+	}
+	_, err := verifySignature(validImageDigest, sig)
+	if err == nil {
+		t.Fatalf("verifySignature(%d-byte encoded key) err = nil, want error", len(encodedKey))
+	}
+	if want := "public key exceeds"; !strings.Contains(err.Error(), want) {
+		t.Errorf("verifySignature(%d-byte encoded key) err = %q, want it to contain %q", len(encodedKey), err, want)
+	}
+}
+
+func TestVerifySignatureWithLargeCustomAnnotation(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey() failed: %v", err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		t.Fatalf("x509.MarshalPKIXPublicKey() failed: %v", err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	wantKeyID, err := ComputeKeyID(pubPEM)
+	if err != nil {
+		t.Fatalf("ComputeKeyID() failed: %v", err)
+	}
+	payload := []byte(`{"critical":{"image":{"docker-manifest-digest":"` + validImageDigest + `"},"type":"` + criticalType + `"},"optional":{` +
+		`"custom/large":[{}` + strings.Repeat(`,{}`, 1<<18-1) + `],` +
+		`"dev.cosignproject.cosign/pub":"` + unpaddedEncoding.EncodeToString(pubPEM) + `",` +
+		`"dev.cosignproject.cosign/sigalg":"ECDSA_P256_SHA256"}}`)
+	digest := sha256.Sum256(payload)
+	signature, err := ecdsa.SignASN1(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("ecdsa.SignASN1() failed: %v", err)
+	}
+
+	got, err := verifySignature(validImageDigest, &ImageSignature{Payload: payload, Signature: signature})
+	if err != nil {
+		t.Fatalf("verifySignature() failed: %v", err)
+	}
+	if got.KeyID != wantKeyID {
+		t.Errorf("verifySignature() KeyID = %q, want %q", got.KeyID, wantKeyID)
 	}
 }

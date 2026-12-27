@@ -3,8 +3,11 @@ package convert
 import (
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -622,5 +625,131 @@ func TestPemFromRsaSsaPkcs1Sha256KeysetHandle_failsWithEmptyHandle(t *testing.T)
 	handle := &keyset.Handle{}
 	if _, err := PemFromRsaSsaPkcs1Sha256KeysetHandle(handle); err == nil {
 		t.Error("PemFromRsaSsaPkcs1Sha256KeysetHandle(handle) err = nil, want error")
+	}
+}
+
+// rsaPublicKeyPEM returns a PKIX PEM encoding of the RSA public key (n, e).
+func rsaPublicKeyPEM(t *testing.T, n *big.Int, e int) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(&rsa.PublicKey{N: n, E: e})
+	if err != nil {
+		t.Fatalf("x509.MarshalPKIXPublicKey() err = %v, want nil", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+// oddModulus returns an odd integer of exactly bits bits.
+func oddModulus(bits int) *big.Int {
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	return n.SetBit(n, 0, 1)
+}
+
+func TestPemToRsaSsaPkcs1Sha256KeysetHandlePreservesExponent(t *testing.T) {
+	publicKey, err := unmarshalPEMToPublicKey([]byte(rsaPubKeyPKIX))
+	if err != nil {
+		t.Fatalf("unmarshalPEMToPublicKey(rsaPubKeyPKIX) err = %v, want nil", err)
+	}
+	n := publicKey.(*rsa.PublicKey).N
+
+	t.Run("rejects_exponent_below_f4", func(t *testing.T) {
+		pemBytes := rsaPublicKeyPEM(t, n, 3)
+		if _, err := PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes); err == nil {
+			t.Errorf("PemToRsaSsaPkcs1Sha256KeysetHandle(exponent=3) err = nil, want error")
+		}
+	})
+
+	t.Run("preserves_odd_exponent_above_f4", func(t *testing.T) {
+		const exp = f4 + 2
+		pemBytes := rsaPublicKeyPEM(t, n, exp)
+		handle, err := PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes)
+		if err != nil {
+			t.Fatalf("PemToRsaSsaPkcs1Sha256KeysetHandle(exponent=%d) err = %v, want nil", exp, err)
+		}
+		entry, err := handle.Entry(0)
+		if err != nil {
+			t.Fatalf("handle.Entry(0) err = %v, want nil", err)
+		}
+		params := entry.Key().(*rsassapkcs1.PublicKey).Parameters().(*rsassapkcs1.Parameters)
+		if got := params.PublicExponent(); got != exp {
+			t.Errorf("params.PublicExponent() = %d, want %d", got, exp)
+		}
+	})
+}
+
+func TestPemToRsaKeysetHandleRejectsOversizedModulus(t *testing.T) {
+	converters := []struct {
+		name    string
+		fnName  string
+		convert func([]byte) (*keyset.Handle, error)
+	}{
+		{name: "pkcs1", fnName: "PemToRsaSsaPkcs1Sha256KeysetHandle", convert: PemToRsaSsaPkcs1Sha256KeysetHandle},
+		{name: "pss", fnName: "PemToRsaSsaPssSha256KeysetHandle", convert: PemToRsaSsaPssSha256KeysetHandle},
+	}
+	const bits = maxRSAModulusBits + 1
+	pemBytes := rsaPublicKeyPEM(t, oddModulus(bits), f4)
+	for _, c := range converters {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := c.convert(pemBytes); err == nil {
+				t.Errorf("%s(%d-bit modulus) err = nil, want error", c.fnName, bits)
+			}
+		})
+	}
+}
+
+func TestPemToRsaKeysetHandleAcceptsMaxModulus(t *testing.T) {
+	converters := []struct {
+		name    string
+		fnName  string
+		convert func([]byte) (*keyset.Handle, error)
+	}{
+		{name: "pkcs1", fnName: "PemToRsaSsaPkcs1Sha256KeysetHandle", convert: PemToRsaSsaPkcs1Sha256KeysetHandle},
+		{name: "pss", fnName: "PemToRsaSsaPssSha256KeysetHandle", convert: PemToRsaSsaPssSha256KeysetHandle},
+	}
+	pemBytes := rsaPublicKeyPEM(t, oddModulus(maxRSAModulusBits), f4)
+	for _, c := range converters {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := c.convert(pemBytes); err != nil {
+				t.Errorf("%s(%d-bit modulus) err = %v, want nil", c.fnName, maxRSAModulusBits, err)
+			}
+		})
+	}
+}
+
+func TestUnmarshalPEMToPublicKeyRejectsOversizedPEM(t *testing.T) {
+	// pem.Decode ignores trailing data, so only the size limit rejects this input.
+	pemBytes := []byte(rsaPubKeyPKIX + "\n" + strings.Repeat("A", MaxPublicKeyPEMSize))
+	if _, err := unmarshalPEMToPublicKey(pemBytes); err == nil {
+		t.Errorf("unmarshalPEMToPublicKey(%d bytes) err = nil, want error", len(pemBytes))
+	}
+}
+
+func TestConvertErrorsOmitUntrustedData(t *testing.T) {
+	const untrustedMarker = "untrusted-input-marker"
+	badBlockPEM := string(pem.EncodeToMemory(&pem.Block{Type: untrustedMarker}))
+	testCases := []struct {
+		name      string
+		convert   func([]byte) (*keyset.Handle, error)
+		pem       string
+		untrusted string
+		wantInErr string
+	}{
+		{"unsupported_PEM_block_type", PemToRsaSsaPkcs1Sha256KeysetHandle, badBlockPEM, untrustedMarker, "unsupported PEM block type"},
+		{"ECDSA_given_RSA_key", PemToECDSAP256Sha256WithDEREncodingKeysetHandle, rsaPubKeyPKIX, "{", "*rsa.PublicKey"},
+		{"PKCS1_given_ECDSA_key", PemToRsaSsaPkcs1Sha256KeysetHandle, ecdsaPubKey, "{", "*ecdsa.PublicKey"},
+		{"PSS_given_ECDSA_key", PemToRsaSsaPssSha256KeysetHandle, ecdsaPubKey, "{", "*ecdsa.PublicKey"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.convert([]byte(tc.pem))
+			if err == nil {
+				t.Fatal("err = nil, want error")
+			}
+			if strings.Contains(err.Error(), tc.untrusted) {
+				t.Errorf("err = %q, must not contain untrusted data %q", err, tc.untrusted)
+			}
+			if !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Errorf("err = %q, want substring %q", err, tc.wantInErr)
+			}
+		})
 	}
 }
