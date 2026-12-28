@@ -3,8 +3,11 @@ package convert
 import (
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -623,4 +626,46 @@ func TestPemFromRsaSsaPkcs1Sha256KeysetHandle_failsWithEmptyHandle(t *testing.T)
 	if _, err := PemFromRsaSsaPkcs1Sha256KeysetHandle(handle); err == nil {
 		t.Error("PemFromRsaSsaPkcs1Sha256KeysetHandle(handle) err = nil, want error")
 	}
+}
+
+// rsaPublicKeyPEM returns a PKIX PEM encoding of the RSA public key (n, e).
+func rsaPublicKeyPEM(t *testing.T, n *big.Int, e int) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(&rsa.PublicKey{N: n, E: e})
+	if err != nil {
+		t.Fatalf("x509.MarshalPKIXPublicKey() err = %v, want nil", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
+func TestPemToRsaSsaPkcs1Sha256KeysetHandlePreservesExponent(t *testing.T) {
+	publicKey, err := unmarshalPEMToPublicKey([]byte(rsaPubKeyPKIX))
+	if err != nil {
+		t.Fatalf("unmarshalPEMToPublicKey(rsaPubKeyPKIX) err = %v, want nil", err)
+	}
+	n := publicKey.(*rsa.PublicKey).N
+
+	t.Run("rejects_exponent_below_f4", func(t *testing.T) {
+		pemBytes := rsaPublicKeyPEM(t, n, 3)
+		if _, err := PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes); err == nil {
+			t.Errorf("PemToRsaSsaPkcs1Sha256KeysetHandle(exponent=3) err = nil, want error")
+		}
+	})
+
+	t.Run("preserves_odd_exponent_above_f4", func(t *testing.T) {
+		const exp = f4 + 2
+		pemBytes := rsaPublicKeyPEM(t, n, exp)
+		handle, err := PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes)
+		if err != nil {
+			t.Fatalf("PemToRsaSsaPkcs1Sha256KeysetHandle(exponent=%d) err = %v, want nil", exp, err)
+		}
+		entry, err := handle.Entry(0)
+		if err != nil {
+			t.Fatalf("handle.Entry(0) err = %v, want nil", err)
+		}
+		params := entry.Key().(*rsassapkcs1.PublicKey).Parameters().(*rsassapkcs1.Parameters)
+		if got := params.PublicExponent(); got != exp {
+			t.Errorf("params.PublicExponent() = %d, want %d", got, exp)
+		}
+	})
 }

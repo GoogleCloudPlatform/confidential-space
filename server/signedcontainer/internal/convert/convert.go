@@ -108,7 +108,7 @@ func PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes []byte) (*keyset.Handle, error)
 		return nil, fmt.Errorf("public key is not a RSA public key: %v", publicKey)
 	}
 	// Turn this into a Tink key.
-	params, err := rsassapkcs1.NewParameters(rsaPublicKey.N.BitLen(), rsassapkcs1.SHA256, f4, rsassapkcs1.VariantNoPrefix)
+	params, err := rsassapkcs1.NewParameters(rsaPublicKey.N.BitLen(), rsassapkcs1.SHA256, rsaPublicKey.E, rsassapkcs1.VariantNoPrefix)
 	if err != nil {
 		return nil, err
 	}
