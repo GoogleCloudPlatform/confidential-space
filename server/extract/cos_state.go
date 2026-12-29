@@ -20,6 +20,11 @@ type Options struct {
 	PopulateGpuDeviceState bool
 	// HostPCR indicates that the event log is from a bare-metal host, rather than a VM.
 	HostPCR bool
+	// AllowWorkloadEvents accepts any number of WorkloadEventType events after the
+	// LaunchSeparator event (default false). Their contents and count are not
+	// returned, so callers that require a specific number of workload events must
+	// check the event log themselves.
+	AllowWorkloadEvents bool
 }
 
 // mrTypedBank is an optional interface implemented by MRBank types that specify their CEL MRType.
@@ -129,8 +134,12 @@ func verifiedCOSState(eventLog cel.CEL, registerType uint8, expectedCCMRIndex ui
 			return nil, err
 		}
 
-		// TODO: Add support for post-separator container data
+		// After the LaunchSeparator event, only WorkloadEventType events are accepted,
+		// and only when opts.AllowWorkloadEvents is set.
 		if seenSeparator {
+			if cosTlv.EventType == coscel.WorkloadEventType && opts.AllowWorkloadEvents {
+				continue
+			}
 			return nil, fmt.Errorf("found COS Event Type %v after LaunchSeparator event", cosTlv.EventType)
 		}
 
@@ -204,6 +213,8 @@ func verifiedCOSState(eventLog cel.CEL, registerType uint8, expectedCCMRIndex ui
 				}
 				cosState.GpuDeviceState.NvidiaAttestationReport = report
 			}
+		case coscel.WorkloadEventType:
+			return nil, fmt.Errorf("found COS Event Type %v before LaunchSeparator event", cosTlv.EventType)
 
 		default:
 			return nil, fmt.Errorf("found unknown COS Event Type %v", cosTlv.EventType)

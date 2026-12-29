@@ -51,6 +51,7 @@ const (
 	MemoryMonitorType
 	GpuCCModeType
 	GPUDeviceAttestationBindingType
+	WorkloadEventType
 )
 
 // COSTLV is a specific event type created for the COS (Google Container-Optimized OS),

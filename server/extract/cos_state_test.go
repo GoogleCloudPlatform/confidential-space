@@ -793,3 +793,150 @@ func TestParseCOSCELErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkloadEvents(t *testing.T) {
+	type event struct {
+		eventType coscel.ContentType
+		payload   []byte
+	}
+	imageRef := event{coscel.ImageRefType, []byte("docker.io/bazel/experimental/test:latest")}
+	separator := event{coscel.LaunchSeparatorType, nil}
+	workload := event{coscel.WorkloadEventType, []byte("cluster manifest")}
+	arg := event{coscel.ArgType, []byte("--x")}
+
+	// buildLog appends events to a CCMR log at idx and returns the log, its
+	// encoding, and the register value it replays to.
+	buildLog := func(t *testing.T, idx int, events []event) (cel.CEL, []byte, []byte) {
+		t.Helper()
+		log := cel.NewConfComputeMR()
+		reg := make([]byte, crypto.SHA384.Size())
+		for _, ev := range events {
+			cosEvent := coscel.COSTLV{EventType: ev.eventType, EventContent: ev.payload}
+			if err := log.AppendEvent(cosEvent, []crypto.Hash{crypto.SHA384}, idx, func(_ crypto.Hash, _ int, dgst []byte) error {
+				reg = extendSHA384(reg, dgst)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var buf bytes.Buffer
+		if err := log.EncodeCEL(&buf); err != nil {
+			t.Fatal(err)
+		}
+		return log, buf.Bytes(), reg
+	}
+
+	tests := []struct {
+		name    string
+		events  []event
+		allow   bool
+		wantErr string
+	}{
+		{
+			name:   "after_separator_allowed",
+			events: []event{imageRef, separator, workload},
+			allow:  true,
+		},
+		{
+			name:   "several_after_separator_allowed",
+			events: []event{imageRef, separator, workload, workload},
+			allow:  true,
+		},
+		{
+			name:    "after_separator_not_allowed",
+			events:  []event{imageRef, separator, workload},
+			wantErr: "after LaunchSeparator event",
+		},
+		{
+			name:    "before_separator_allowed",
+			events:  []event{imageRef, workload, separator},
+			allow:   true,
+			wantErr: "before LaunchSeparator event",
+		},
+		{
+			name:    "before_separator_not_allowed",
+			events:  []event{imageRef, workload, separator},
+			wantErr: "before LaunchSeparator event",
+		},
+		{
+			name:    "other_event_after_workload_event",
+			events:  []event{imageRef, separator, workload, arg},
+			allow:   true,
+			wantErr: "after LaunchSeparator event",
+		},
+	}
+
+	for _, tc := range tests {
+		opts := Options{AllowWorkloadEvents: tc.allow}
+		checkErr := func(t *testing.T, call string, err error) {
+			t.Helper()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("%s = %v, want nil", call, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s = %v, want error containing %q", call, err, tc.wantErr)
+			}
+		}
+
+		t.Run(tc.name+"/rtmr", func(t *testing.T) {
+			log, _, _ := buildLog(t, coscel.COSCCELMRIndex, tc.events)
+			state, err := VerifiedCOSState(log, uint8(cel.CCMRType), opts)
+			checkErr(t, "VerifiedCOSState", err)
+			if err == nil {
+				if got, want := state.GetContainer().GetImageReference(), string(imageRef.payload); got != want {
+					t.Errorf("VerifiedCOSState image reference = %q, want %q", got, want)
+				}
+			}
+		})
+
+		t.Run(tc.name+"/tem", func(t *testing.T) {
+			_, raw, reg := buildLog(t, coscel.EventTEMSlotIndex, tc.events)
+			bank := fakeTEMBank{mrType: cel.CCMRType, slots: map[int][]byte{coscel.EventTEMSlotIndex: reg}}
+			_, err := ParseCOSCEL(raw, bank, opts)
+			checkErr(t, "ParseCOSCEL", err)
+		})
+	}
+}
+
+func TestWorkloadEventDigestVerified(t *testing.T) {
+	payload := []byte("cluster manifest")
+	log := cel.NewConfComputeMR()
+	reg := make([]byte, crypto.SHA384.Size())
+	for _, ev := range []coscel.COSTLV{
+		{EventType: coscel.ImageRefType, EventContent: []byte("docker.io/bazel/experimental/test:latest")},
+		{EventType: coscel.LaunchSeparatorType},
+		{EventType: coscel.WorkloadEventType, EventContent: payload},
+	} {
+		if err := log.AppendEvent(ev, []crypto.Hash{crypto.SHA384}, coscel.EventTEMSlotIndex, func(_ crypto.Hash, _ int, dgst []byte) error {
+			reg = extendSHA384(reg, dgst)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := log.EncodeCEL(&buf); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	bank := fakeTEMBank{mrType: cel.CCMRType, slots: map[int][]byte{coscel.EventTEMSlotIndex: reg}}
+	opts := Options{AllowWorkloadEvents: true}
+	if _, err := ParseCOSCEL(raw, bank, opts); err != nil {
+		t.Fatalf("ParseCOSCEL(original log) = %v, want nil", err)
+	}
+
+	// Change the workload payload but keep its recorded digests, so the replay
+	// still matches the register and only the content digest check can catch it.
+	i := bytes.LastIndex(raw, payload)
+	if i < 0 {
+		t.Fatal("workload payload not found in the encoded CEL")
+	}
+	tampered := bytes.Clone(raw)
+	tampered[i] ^= 0xff
+	if _, err := ParseCOSCEL(tampered, bank, opts); err == nil || !strings.Contains(err.Error(), "digest verification failed") {
+		t.Errorf("ParseCOSCEL(tampered workload payload) = %v, want error containing %q", err, "digest verification failed")
+	}
+}
