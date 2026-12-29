@@ -82,8 +82,10 @@ Validates container image signatures.
 func Verify(imageDigest string, signatures []*ImageSignature) (*VerifyResult, error)
 ```
 
-The `Verify` function accepts an image digest and list of signatures and outputs a `VerifyResult` object containing the following:
+`Verify` returns `nil` and an error wrapping `ErrTooManySignatures` if `len(signatures)` exceeds `MaxSignatureCount`.
+
+Otherwise, `Verify` returns a `VerifyResult` object containing the following:
 - `Verified` - containing information about the signatures that were successfully verified
 - `Errors` - containing error information about the signatures that could not be verified.
 
-Each element in `signatures` populates a value in either `Verified` or `Errors`. In other words, `len(signatures) == len(VerifyResult.Verified) + len(VerifyResult.Errors)`
+When `err == nil`, each element in `signatures` populates a value in either `Verified` or `Errors`. In other words, `len(signatures) == len(VerifyResult.Verified) + len(VerifyResult.Errors)`

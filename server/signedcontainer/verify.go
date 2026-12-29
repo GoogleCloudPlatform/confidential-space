@@ -21,7 +21,12 @@ type ImageSignature struct {
 	Signature []byte
 }
 
-const maxSignatureCount = 300
+// MaxSignatureCount is the maximum number of signatures accepted by Verify.
+const MaxSignatureCount = 300
+
+// ErrTooManySignatures is returned by Verify when the number of signatures
+// exceeds MaxSignatureCount.
+var ErrTooManySignatures = errors.New("too many signatures")
 
 // VerifiedSignature contains information about a successfully verified signature.
 type VerifiedSignature struct {
@@ -36,15 +41,19 @@ type VerifyResult struct {
 	Errors   []error
 }
 
-// Verify attempts to verify the provided signatures with imageDigest and returns a VerifyResults
-// object, which contains successfully verified signatures and the errors that arose from verification errors.
+// Verify verifies each of the signatures against imageDigest and returns a
+// VerifyResult. Each signature populates exactly one entry in either
+// VerifyResult.Verified or VerifyResult.Errors, in input order.
+//
+// Verify returns nil and an error wrapping ErrTooManySignatures if the number
+// of signatures exceeds MaxSignatureCount.
 func Verify(imageDigest string, signatures []*ImageSignature) (*VerifyResult, error) {
 	numSignatures := len(signatures)
 	if numSignatures == 0 {
 		return &VerifyResult{}, nil
 	}
-	if numSignatures > maxSignatureCount {
-		return &VerifyResult{}, fmt.Errorf("got %v signatures, should be less than the limit %d", numSignatures, maxSignatureCount)
+	if numSignatures > MaxSignatureCount {
+		return nil, fmt.Errorf("%w: got %d signatures, limit is %d", ErrTooManySignatures, numSignatures, MaxSignatureCount)
 	}
 
 	validSigs := make([]*VerifiedSignature, numSignatures)
