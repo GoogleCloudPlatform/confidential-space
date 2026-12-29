@@ -20,6 +20,27 @@ const _ = grpc.SupportPackageIsVersion7
 type GpuManagerServiceClient interface {
 	// Returns the current health state of the GPU manager.
 	GetHealthz(ctx context.Context, in *GetHealthzRequest, opts ...grpc.CallOption) (*GetHealthzResponse, error)
+	// Sets the Confidential Computing ready state on all GPUs. Used only in
+	// deferred multi-node mode, after the workload brings up the NVLink fabric.
+	// If the ready state is not set yet, checks fabric registration and NVLink
+	// encryption on every GPU first, and does not wait for them. Safe to retry:
+	// once the ready state is set, later calls return OK without repeating the
+	// checks.
+	//
+	// Status codes:
+	//   OK: All GPUs are in the Confidential Computing ready state.
+	//   FAILED_PRECONDITION: Fabric registration or NVLink encryption is not
+	//     complete on every GPU yet. Retry.
+	//   UNAVAILABLE: GPU setup is still running, or the server is unreachable.
+	//     Retry with a limit.
+	//   DEADLINE_EXCEEDED, CANCELLED: The outcome is unknown. Retry with a
+	//     longer deadline.
+	//   ABORTED: The host is shutting down. Do not retry.
+	//   INTERNAL: Setup, a GPU check, or setting the ready state failed. Do not
+	//     retry.
+	//   UNIMPLEMENTED: Deferred mode is off, or the server predates this RPC.
+	//     Do not retry. Does not by itself mean that the GPUs are ready.
+	SetReadyState(ctx context.Context, in *SetReadyStateRequest, opts ...grpc.CallOption) (*SetReadyStateResponse, error)
 }
 
 type gpuManagerServiceClient struct {
@@ -39,12 +60,42 @@ func (c *gpuManagerServiceClient) GetHealthz(ctx context.Context, in *GetHealthz
 	return out, nil
 }
 
+func (c *gpuManagerServiceClient) SetReadyState(ctx context.Context, in *SetReadyStateRequest, opts ...grpc.CallOption) (*SetReadyStateResponse, error) {
+	out := new(SetReadyStateResponse)
+	err := c.cc.Invoke(ctx, "/gpumanager.GpuManagerService/SetReadyState", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GpuManagerServiceServer is the server API for GpuManagerService service.
 // All implementations must embed UnimplementedGpuManagerServiceServer
 // for forward compatibility
 type GpuManagerServiceServer interface {
 	// Returns the current health state of the GPU manager.
 	GetHealthz(context.Context, *GetHealthzRequest) (*GetHealthzResponse, error)
+	// Sets the Confidential Computing ready state on all GPUs. Used only in
+	// deferred multi-node mode, after the workload brings up the NVLink fabric.
+	// If the ready state is not set yet, checks fabric registration and NVLink
+	// encryption on every GPU first, and does not wait for them. Safe to retry:
+	// once the ready state is set, later calls return OK without repeating the
+	// checks.
+	//
+	// Status codes:
+	//   OK: All GPUs are in the Confidential Computing ready state.
+	//   FAILED_PRECONDITION: Fabric registration or NVLink encryption is not
+	//     complete on every GPU yet. Retry.
+	//   UNAVAILABLE: GPU setup is still running, or the server is unreachable.
+	//     Retry with a limit.
+	//   DEADLINE_EXCEEDED, CANCELLED: The outcome is unknown. Retry with a
+	//     longer deadline.
+	//   ABORTED: The host is shutting down. Do not retry.
+	//   INTERNAL: Setup, a GPU check, or setting the ready state failed. Do not
+	//     retry.
+	//   UNIMPLEMENTED: Deferred mode is off, or the server predates this RPC.
+	//     Do not retry. Does not by itself mean that the GPUs are ready.
+	SetReadyState(context.Context, *SetReadyStateRequest) (*SetReadyStateResponse, error)
 	mustEmbedUnimplementedGpuManagerServiceServer()
 }
 
@@ -54,6 +105,9 @@ type UnimplementedGpuManagerServiceServer struct {
 
 func (UnimplementedGpuManagerServiceServer) GetHealthz(context.Context, *GetHealthzRequest) (*GetHealthzResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetHealthz not implemented")
+}
+func (UnimplementedGpuManagerServiceServer) SetReadyState(context.Context, *SetReadyStateRequest) (*SetReadyStateResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetReadyState not implemented")
 }
 func (UnimplementedGpuManagerServiceServer) mustEmbedUnimplementedGpuManagerServiceServer() {}
 
@@ -86,6 +140,24 @@ func _GpuManagerService_GetHealthz_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _GpuManagerService_SetReadyState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetReadyStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GpuManagerServiceServer).SetReadyState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/gpumanager.GpuManagerService/SetReadyState",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GpuManagerServiceServer).SetReadyState(ctx, req.(*SetReadyStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // GpuManagerService_ServiceDesc is the grpc.ServiceDesc for GpuManagerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -96,6 +168,10 @@ var GpuManagerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetHealthz",
 			Handler:    _GpuManagerService_GetHealthz_Handler,
+		},
+		{
+			MethodName: "SetReadyState",
+			Handler:    _GpuManagerService_SetReadyState_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

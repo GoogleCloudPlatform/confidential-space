@@ -178,7 +178,6 @@ type NvidiaAttestationReport struct {
 	// The Confidential Computing feature that the attestation is for.
 	//
 	// Types that are assignable to CcFeature:
-	//
 	//	*NvidiaAttestationReport_Spt
 	//	*NvidiaAttestationReport_Mpt
 	CcFeature isNvidiaAttestationReport_CcFeature `protobuf_oneof:"cc_feature"`
