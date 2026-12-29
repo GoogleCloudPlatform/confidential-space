@@ -46,7 +46,6 @@ type DeviceAttestationReport struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Report:
-	//
 	//	*DeviceAttestationReport_NvidiaReport
 	Report isDeviceAttestationReport_Report `protobuf_oneof:"report"`
 }
@@ -183,7 +182,6 @@ type VmAttestationQuote struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Quote:
-	//
 	//	*VmAttestationQuote_TdxCcelQuote
 	//	*VmAttestationQuote_TpmQuote
 	Quote isVmAttestationQuote_Quote `protobuf_oneof:"quote"`
@@ -534,7 +532,6 @@ type KeyEndorsement struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Endorsement:
-	//
 	//	*KeyEndorsement_VmProtectedKeyEndorsement
 	Endorsement isKeyEndorsement_Endorsement `protobuf_oneof:"endorsement"`
 }
@@ -602,7 +599,6 @@ type TpmAttestationEndorsement struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Endorsement:
-	//
 	//	*TpmAttestationEndorsement_AkCertEndorsement_
 	//	*TpmAttestationEndorsement_TitanEndorsement_
 	Endorsement isTpmAttestationEndorsement_Endorsement `protobuf_oneof:"endorsement"`
