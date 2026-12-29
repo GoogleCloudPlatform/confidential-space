@@ -7,11 +7,35 @@ option java_multiple_files = true;
 option java_outer_classname = "GpuManager";
 
 // GpuManagerService is served by the gpu-manager sidecar over a Unix domain
-// socket on the host. The launcher uses it to decide whether the GPUs are
-// ready before it starts the workload.
+// socket on the host. The launcher uses it to decide whether GPU setup is
+// complete before it starts the workload. In deferred multi-node mode, the
+// launcher also uses it to set the GPUs' Confidential Computing ready state
+// after the workload has brought up the NVLink fabric.
 service GpuManagerService {
   // Returns the current health state of the GPU manager.
   rpc GetHealthz(GetHealthzRequest) returns (GetHealthzResponse) {}
+
+  // Sets the Confidential Computing ready state on all GPUs. Used only in
+  // deferred multi-node mode, after the workload brings up the NVLink fabric.
+  // If the ready state is not set yet, checks fabric registration and NVLink
+  // encryption on every GPU first, and does not wait for them. Safe to retry:
+  // once the ready state is set, later calls return OK without repeating the
+  // checks.
+  //
+  // Status codes:
+  //   OK: All GPUs are in the Confidential Computing ready state.
+  //   FAILED_PRECONDITION: Fabric registration or NVLink encryption is not
+  //     complete on every GPU yet. Retry.
+  //   UNAVAILABLE: GPU setup is still running, or the server is unreachable.
+  //     Retry with a limit.
+  //   DEADLINE_EXCEEDED, CANCELLED: The outcome is unknown. Retry with a
+  //     longer deadline.
+  //   ABORTED: The host is shutting down. Do not retry.
+  //   INTERNAL: Setup, a GPU check, or setting the ready state failed. Do not
+  //     retry.
+  //   UNIMPLEMENTED: Deferred mode is off, or the server predates this RPC.
+  //     Do not retry. Does not by itself mean that the GPUs are ready.
+  rpc SetReadyState(SetReadyStateRequest) returns (SetReadyStateResponse) {}
 }
 
 // HealthState is the state of the GPU manager. HEALTH_STATE_READY and
@@ -22,7 +46,9 @@ enum HealthState {
   // GPU setup is still in progress. Callers should keep polling.
   HEALTH_STATE_PENDING = 1;
   // GPU setup completed and BMSAI is enabled. The workload may be started.
-  // error_message may describe non-fatal errors hit during setup.
+  // error_message may describe non-fatal errors hit during setup. In deferred
+  // multi-node mode, this does not mean that the GPUs are in the Confidential
+  // Computing ready state; see SetReadyState.
   HEALTH_STATE_READY = 2;
   // BMSAI setup failed. The workload must not be started.
   HEALTH_STATE_BMSAI_FAILED = 3;
@@ -39,3 +65,7 @@ message GetHealthzResponse {
   // HEALTH_STATE_READY to report non-fatal errors.
   string error_message = 2;
 }
+
+message SetReadyStateRequest {}
+
+message SetReadyStateResponse {}
