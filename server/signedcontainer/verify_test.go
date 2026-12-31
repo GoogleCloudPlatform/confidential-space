@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/confidential-space/server/signedcontainer/internal/convert"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
 )
@@ -462,5 +463,24 @@ func TestComputeKeyID(t *testing.T) {
 				t.Errorf("ComputeKeyID() did not return expected public key ID for test case %v, got %v, but want %v", tc.name, gotKeyID, tc.wantKeyID)
 			}
 		})
+	}
+}
+
+func TestComputeKeyIDRejectsOversizedPEM(t *testing.T) {
+	pemBytes := []byte(strings.Repeat("\n", convert.MaxPublicKeyPEMSize) + ecdsaPubKey)
+	if _, err := ComputeKeyID(pemBytes); err == nil {
+		t.Errorf("ComputeKeyID(%d bytes) err = nil, want error", len(pemBytes))
+	}
+}
+
+func TestVerifySignatureRejectsOversizedSignature(t *testing.T) {
+	sig, _ := testSig(t)
+	sig.Signature = make([]byte, maxSignatureSize+1)
+	_, err := verifySignature(validImageDigest, sig)
+	if err == nil {
+		t.Fatalf("verifySignature(%d-byte signature) err = nil, want error", len(sig.Signature))
+	}
+	if want := "signature exceeds"; !strings.Contains(err.Error(), want) {
+		t.Errorf("verifySignature(%d-byte signature) err = %q, want it to contain %q", len(sig.Signature), err, want)
 	}
 }
