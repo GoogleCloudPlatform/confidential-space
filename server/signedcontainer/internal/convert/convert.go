@@ -25,10 +25,17 @@ import (
 const (
 	// RSA default public exponent (aka F4).
 	f4 = 65537
+	// MaxPublicKeyPEMSize bounds the byte length of a PEM-encoded public key.
+	MaxPublicKeyPEMSize = 8 * 1024
+	// maxRSAModulusBits matches BoringSSL's OPENSSL_RSA_MAX_MODULUS_BITS.
+	maxRSAModulusBits = 16384
 )
 
 // unmarshalPEMToPublicKey converts a PEM-encoded byte slice into a crypto.PublicKey.
 func unmarshalPEMToPublicKey(pemBytes []byte) (crypto.PublicKey, error) {
+	if len(pemBytes) > MaxPublicKeyPEMSize {
+		return nil, fmt.Errorf("PEM-encoded public key exceeds %d bytes", MaxPublicKeyPEMSize)
+	}
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
 		return nil, errors.New("no PEM data found, failed to decode PEM-encoded byte slice")
@@ -39,7 +46,7 @@ func unmarshalPEMToPublicKey(pemBytes []byte) (crypto.PublicKey, error) {
 	case "RSA PUBLIC KEY":
 		return x509.ParsePKCS1PublicKey(block.Bytes)
 	default:
-		return nil, fmt.Errorf("unsupported public key type: %v", block.Type)
+		return nil, errors.New("unsupported PEM block type")
 	}
 }
 
@@ -50,7 +57,7 @@ func unmarshalPEMToPublicKey(pemBytes []byte) (crypto.PublicKey, error) {
 func createECDSAP256SHA256WithDERNoPrefixPublicKey(pubKey crypto.PublicKey) (*tinkecdsa.PublicKey, error) {
 	ecdsaPubKey, ok := pubKey.(*ecdsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not an ECDSA public key: %v", pubKey)
+		return nil, fmt.Errorf("public key is not an ECDSA public key: %T", pubKey)
 	}
 	ecdhPubKey, err := ecdsaPubKey.ECDH()
 	if err != nil {
@@ -93,6 +100,14 @@ func PemToECDSAP256Sha256WithDEREncodingKeysetHandle(pemBytes []byte) (*keyset.H
 	return km.Handle()
 }
 
+// validateRSAModulusSize rejects RSA keys whose modulus exceeds maxRSAModulusBits.
+func validateRSAModulusSize(key *rsa.PublicKey) error {
+	if bits := key.N.BitLen(); bits > maxRSAModulusBits {
+		return fmt.Errorf("RSA modulus size %d bits exceeds %d", bits, maxRSAModulusBits)
+	}
+	return nil
+}
+
 // PemToRsaSsaPkcs1Sha256KeysetHandle converts a PEM-encoded byte slice into a Tink public Keyset.
 //
 // Note that only OID "rsaEncryption" is supported. The OIDs "sha256WithRSAEncryption",
@@ -105,7 +120,10 @@ func PemToRsaSsaPkcs1Sha256KeysetHandle(pemBytes []byte) (*keyset.Handle, error)
 	}
 	rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not a RSA public key: %v", publicKey)
+		return nil, fmt.Errorf("public key is not a RSA public key: %T", publicKey)
+	}
+	if err := validateRSAModulusSize(rsaPublicKey); err != nil {
+		return nil, err
 	}
 	// Turn this into a Tink key.
 	params, err := rsassapkcs1.NewParameters(rsaPublicKey.N.BitLen(), rsassapkcs1.SHA256, rsaPublicKey.E, rsassapkcs1.VariantNoPrefix)
@@ -138,7 +156,10 @@ func PemToRsaSsaPssSha256KeysetHandle(pemBytes []byte) (*keyset.Handle, error) {
 	}
 	rsaPublicKey, ok := publicKey.(*rsa.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("public key is not a RSA public key: %v", publicKey)
+		return nil, fmt.Errorf("public key is not a RSA public key: %T", publicKey)
+	}
+	if err := validateRSAModulusSize(rsaPublicKey); err != nil {
+		return nil, err
 	}
 	// Turn this into a Tink key.
 	params, err := rsassapss.NewParameters(rsassapss.ParametersValues{

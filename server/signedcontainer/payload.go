@@ -6,6 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+
+	"github.com/GoogleCloudPlatform/confidential-space/server/signedcontainer/internal/convert"
 )
 
 const (
@@ -14,8 +16,6 @@ const (
 	criticalType = "cosign container image signature"
 	// publicKey is the key of the public key for signature verification attached to the cosign-generated payload.
 	publicKey = "dev.cosignproject.cosign/pub"
-	// sigAlgURL is the key of the signing algorithm attached to the cosign-generated payload.
-	sigAlgURL = "dev.cosignproject.cosign/sigalg"
 )
 
 type signingAlgorithm int
@@ -73,17 +73,35 @@ type Image struct {
 	DockerManifestDigest string `json:"docker-manifest-digest"`
 }
 
+// verificationPayload decodes only the fields verifySignature reads.
+type verificationPayload struct {
+	Critical Critical              `json:"critical"`
+	Optional *verificationOptional `json:"optional"`
+}
+
+type verificationOptional struct {
+	PublicKey *string `json:"dev.cosignproject.cosign/pub"`
+	SigAlg    *string `json:"dev.cosignproject.cosign/sigalg"`
+}
+
 // PublicKey retrieves the PEM-encoded public key from the `optional` field of the payload.
 func (p *Payload) PublicKey() ([]byte, error) {
-	publicKey, ok := p.Optional[publicKey].(string)
+	key, ok := p.Optional[publicKey].(string)
 	if !ok {
-		return nil, fmt.Errorf("public key not found in the Optional field of payload: %v", p)
+		return nil, errors.New("public key not found in the Optional field of payload")
+	}
+	return decodePublicKey(key)
+}
+
+func decodePublicKey(encodedKey string) ([]byte, error) {
+	if unpaddedEncoding.DecodedLen(len(encodedKey)) > convert.MaxPublicKeyPEMSize {
+		return nil, fmt.Errorf("public key exceeds %d bytes", convert.MaxPublicKeyPEMSize)
 	}
 
 	// Decode the unpadded base64 encoding public key.
-	publicKeyBytes, err := unpaddedEncoding.DecodeString(publicKey)
+	publicKeyBytes, err := unpaddedEncoding.DecodeString(encodedKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode public key string as base64 [%v]: %v", publicKey, err)
+		return nil, fmt.Errorf("failed to decode public key string as base64: %v", err)
 	}
 
 	// Check if the retrieved public key is PEM formatted.
@@ -100,27 +118,43 @@ var signingAlgorithmValue = map[string]signingAlgorithm{
 	"ECDSA_P256_SHA256":             ecdsaP256Sha256,
 }
 
-// sigAlg retrieves the signing algorithm from the `optional` field of the payload.
-func (p *Payload) sigAlg() (signingAlgorithm, error) {
-	alg, ok := p.Optional[sigAlgURL].(string)
-	if !ok {
-		return unspecified, fmt.Errorf("signing algorithm not found in the Optional field of payload: %v", p)
-	}
+func parseSigningAlgorithm(alg string) (signingAlgorithm, error) {
 	algVal, ok := signingAlgorithmValue[alg]
 	if !ok || algVal == unspecified {
-		return unspecified, fmt.Errorf("unsupported signing algorithm: %s", alg)
+		return unspecified, errors.New("unsupported signing algorithm")
 	}
 	return algVal, nil
+}
+
+func validateCritical(c Critical) error {
+	if c.Type != criticalType {
+		return errors.New("unknown critical type for Cosign signature payload")
+	}
+	if c.Image.DockerManifestDigest == "" {
+		return errors.New("empty docker manifest digest in Cosign signature payload")
+	}
+	return nil
 }
 
 // UnmarshalAndValidate unmarshals a payload from JSON and performs checks on the payload.
 func UnmarshalAndValidate(data []byte) (*Payload, error) {
 	var pl Payload
 	if err := json.Unmarshal(data, &pl); err != nil {
+		return nil, errors.New("invalid Cosign signature payload JSON")
+	}
+	if err := validateCritical(pl.Critical); err != nil {
 		return nil, err
 	}
-	if pl.Critical.Type != criticalType {
-		return nil, fmt.Errorf("unknown critical type for Cosign signature payload: %s", pl.Critical.Type)
+	return &pl, nil
+}
+
+func unmarshalVerificationPayload(data []byte) (*verificationPayload, error) {
+	var pl verificationPayload
+	if err := json.Unmarshal(data, &pl); err != nil {
+		return nil, errors.New("invalid Cosign signature payload JSON")
+	}
+	if err := validateCritical(pl.Critical); err != nil {
+		return nil, err
 	}
 	return &pl, nil
 }
