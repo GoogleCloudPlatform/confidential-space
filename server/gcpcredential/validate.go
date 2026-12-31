@@ -83,13 +83,44 @@ func Validate(ctx context.Context, client *http.Client, tokens []string, expecte
 // return an error matching ErrInvalidClaims before verified-email filtering;
 // otherwise, tokens without a verified email are omitted.
 func ValidateWithOptions(ctx context.Context, tokens []string, expectedAudience string, opts []idtoken.ClientOption) ([]Credential, error) {
+	v, err := NewValidator(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return v.Validate(ctx, tokens, expectedAudience)
+}
+
+// Validator validates Google-issued ID tokens. It caches fetched public
+// certificates according to their HTTP cache headers. Reuse one Validator
+// across requests to avoid refetching them. A Validator is safe for concurrent
+// use.
+type Validator struct {
+	validator *idtoken.Validator
+}
+
+// NewValidator returns a Validator that fetches public certificates using
+// opts.
+func NewValidator(ctx context.Context, opts ...idtoken.ClientOption) (*Validator, error) {
 	v, err := idtoken.NewValidator(ctx, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("could not create ID token validator: %v", err.Error())
+		return nil, fmt.Errorf("creating ID token validator: %v", err)
+	}
+	return &Validator{validator: v}, nil
+}
+
+// Validate validates each of the provided tokens and returns the credentials
+// that have a verified email, in input order. Tokens whose claims are
+// unreadable or have an incomplete google.compute_engine claim return an error
+// matching ErrInvalidClaims before verified-email filtering. Otherwise tokens
+// without a verified email are omitted. It returns an error if v was not
+// created by NewValidator.
+func (v *Validator) Validate(ctx context.Context, tokens []string, expectedAudience string) ([]Credential, error) {
+	if v == nil || v.validator == nil {
+		return nil, errors.New("gcpcredential: Validator is nil or not created by NewValidator")
 	}
 
 	validator := func(token string) (map[string]any, error) {
-		payload, err := v.Validate(ctx, token, expectedAudience)
+		payload, err := v.validator.Validate(ctx, token, expectedAudience)
 		if err != nil {
 			return nil, err
 		}

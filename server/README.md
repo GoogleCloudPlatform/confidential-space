@@ -10,6 +10,8 @@ There are two methods for validation, described below. Both accept a list of tok
 ### Validation with Google idtoken library
 ```golang
 func Validate(ctx context.Context, client *http.Client, tokens []string, expectedAudience string) ([]Credential, error)
+func NewValidator(ctx context.Context, opts ...idtoken.ClientOption) (*Validator, error)
+func (v *Validator) Validate(ctx context.Context, tokens []string, expectedAudience string) ([]Credential, error)
 ```
 
 Simplest to call, this method uses the [`idtoken`](google.golang.org/api/idtoken) library to verify tokens.
@@ -33,6 +35,21 @@ if err != nil {
 ```
 
 Note this method can be costly as as each token verification requires at least one outgoing network call. If a custom HTTP client is not provided, there is an additional network call made to retrieve Google's CAs and initialize the default client. 
+
+To reuse the `idtoken` certificate cache across requests, construct a
+`*Validator` once with `NewValidator` and share it across concurrent calls:
+
+```golang
+v, err := gcpcredential.NewValidator(context.Background(), idtoken.WithHTTPClient(customClient))
+if err != nil {
+	return fmt.Errorf("gcpcredential.NewValidator() failed: %v", err)
+}
+
+creds, err := v.Validate(ctx, tokens, audience)
+if err != nil {
+	fmt.Printf("Validator.Validate() failed: %v\n", err)
+}
+```
 
 ### Validation with Google Public Keys (Manual)
 ```golang

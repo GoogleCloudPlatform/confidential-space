@@ -355,6 +355,64 @@ func TestValidateWithOptions(t *testing.T) {
 	}
 }
 
+func TestValidatorReuseCachesCertificates(t *testing.T) {
+	signer, jwk := testRSASigner(t, testKeyID)
+	fetchJWKS := jwkFetchFunc(t, &JWKS{[]JWK{jwk}})
+	fetches := 0
+	client := &http.Client{Transport: &jwkFetcher{func(req *http.Request) *http.Response {
+		fetches++
+		resp := fetchJWKS(req)
+		resp.Header.Set("Cache-Control", "max-age=3600")
+		return resp
+	}}}
+	v, err := NewValidator(t.Context(), option.WithoutAuthentication(), option.WithHTTPClient(client))
+	if err != nil {
+		t.Fatalf("NewValidator() failed: %v", err)
+	}
+	tokenA := testGCPCredential(t, &emailClaims{Email: "tokenA@test.com", EmailVerified: true}, testAudience, testKeyID, signer)
+	tokenB := testGCPCredential(t, &emailClaims{Email: "tokenB@test.com", EmailVerified: true}, testAudience, testKeyID, signer)
+
+	gotA, err := v.Validate(t.Context(), []string{tokenA}, testAudience)
+	if err != nil {
+		t.Fatalf("Validate(tokenA) failed: %v", err)
+	}
+	gotB, err := v.Validate(t.Context(), []string{tokenB}, testAudience)
+	if err != nil {
+		t.Fatalf("Validate(tokenB) failed: %v", err)
+	}
+
+	if diff := cmp.Diff([]Credential{{Email: "tokenA@test.com"}}, gotA, cmp.AllowUnexported(Instance{})); diff != "" {
+		t.Errorf("Validate(tokenA) diff (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]Credential{{Email: "tokenB@test.com"}}, gotB, cmp.AllowUnexported(Instance{})); diff != "" {
+		t.Errorf("Validate(tokenB) diff (-want +got):\n%s", diff)
+	}
+	if fetches != 1 {
+		t.Errorf("Validate(tokenA) + Validate(tokenB) JWKS fetches = %d, want 1", fetches)
+	}
+}
+
+func TestValidatorNotCreatedByNewValidatorFails(t *testing.T) {
+	signer, _ := testRSASigner(t, testKeyID)
+	token := testGCPCredential(t, &emailClaims{Email: "vm@test.com", EmailVerified: true}, testAudience, testKeyID, signer)
+
+	testcases := []struct {
+		name string
+		v    *Validator
+	}{
+		{name: "nil", v: nil},
+		{name: "zero_value", v: &Validator{}},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := tc.v.Validate(t.Context(), []string{token}, testAudience); err == nil {
+				t.Errorf("(%s).Validate(token) = (%v, nil), want error", tc.name, got)
+			}
+		})
+	}
+}
+
 func TestNewInstance(t *testing.T) {
 	testcases := []struct {
 		name          string
@@ -645,6 +703,19 @@ func allValidators() []struct {
 				t.Helper()
 				jwks := &JWKS{[]JWK{jwk}}
 				return ValidateWithJWKS(jwks, tokens, testAudience)
+			},
+		},
+		{
+			name: "Validator.Validate",
+			validate: func(t *testing.T, jwk JWK, tokens []string) ([]Credential, error) {
+				t.Helper()
+				jwks := &JWKS{[]JWK{jwk}}
+				client := &http.Client{Transport: &jwkFetcher{jwkFetchFunc(t, jwks)}}
+				v, err := NewValidator(t.Context(), option.WithoutAuthentication(), option.WithHTTPClient(client))
+				if err != nil {
+					t.Fatalf("NewValidator() failed: %v", err)
+				}
+				return v.Validate(t.Context(), tokens, testAudience)
 			},
 		},
 	}
